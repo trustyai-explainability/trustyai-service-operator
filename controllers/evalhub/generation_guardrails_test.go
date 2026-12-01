@@ -1,0 +1,207 @@
+package evalhub
+
+import (
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	evalhubv1 "github.com/trustyai-explainability/trustyai-service-operator/api/evalhub/v1"
+	nemov1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
+	"github.com/trustyai-explainability/trustyai-service-operator/controllers/images"
+	nemo "github.com/trustyai-explainability/trustyai-service-operator/controllers/nemo_guardrails"
+	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+const guardrailTestNamespace = "applications"
+
+func testGuardrailPolicy(t *testing.T, image string) *corev1.ConfigMap {
+	t.Helper()
+	contract, err := json.Marshal(map[string]any{
+		"image": image,
+		"policy": guardrailPolicy{Version: "test-v1",
+			Input:  guardrailInput{Language: "english", PromptInjection: "injection", Exfiltration: "exfiltration", TopicRelevance: "topic"},
+			Output: guardrailOutput{ContentSafety: "safe output", SensitiveData: "sensitive output"}},
+		"detectors": map[string]string{"english": "test-revision", "injection": "test-revision", "exfiltration": "test-revision", "topic": "test-revision", "safe output": "test-revision", "sensitive output": "test-revision"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: guardrailTestNamespace, Name: "test-policy", UID: "test-policy-uid",
+			Annotations: map[string]string{guardrailContractAnnotation: string(contract)}},
+		Immutable: ptr.To(true),
+		Data:      map[string]string{"config.yaml": "rails:\n  input:\n    flows: [english, injection, exfiltration, topic]\n  output:\n    flows: [safe output, sensitive output]\n"},
+	}
+}
+
+func TestGuardrailPolicyAdmission(t *testing.T) {
+	image := "quay.io/example/nemo@sha256:" + strings.Repeat("c", 64)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*corev1.ConfigMap)
+	}{
+		{"mutable configuration", func(cm *corev1.ConfigMap) { cm.Immutable = nil }},
+		{"missing independent exfiltration rail", func(cm *corev1.ConfigMap) {
+			cm.Data["config.yaml"] = strings.Replace(cm.Data["config.yaml"], "exfiltration", "injection", 1)
+		}},
+		{"Colang 2 policy", func(cm *corev1.ConfigMap) { cm.Data["config.yaml"] += "colang_version: '2.x'\n" }},
+		{"malformed contract", func(cm *corev1.ConfigMap) { cm.Annotations[guardrailContractAnnotation] = "null" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := testGuardrailPolicy(t, image)
+			tc.mutate(cm)
+			if _, err := readGuardrailPolicy(cm, image); err == nil {
+				t.Fatal("invalid policy was accepted")
+			}
+		})
+	}
+	if _, err := readGuardrailPolicy(testGuardrailPolicy(t, image), "quay.io/example/nemo:latest"); err == nil {
+		t.Fatal("mutable release image accepted")
+	}
+}
+
+func TestGuardrailDevelopmentModeRequiresOperatorDesignation(t *testing.T) {
+	t.Setenv(guardrailModeEnv, guardrailDevBypass)
+	t.Setenv(devDeploymentEnv, "false")
+	if _, err := guardrailDeploymentMode(); err == nil {
+		t.Fatal("product bypass accepted")
+	}
+	t.Setenv(devDeploymentEnv, "true")
+	if mode, err := guardrailDeploymentMode(); err != nil || mode != guardrailDevBypass {
+		t.Fatalf("development setup mode=%q err=%v", mode, err)
+	}
+	if err := validateGenerationEnv([]corev1.EnvVar{{Name: devDeploymentEnv, Value: "true"}}); err == nil {
+		t.Fatal("EvalHub CR can designate itself as development")
+	}
+}
+
+func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenantAccess(t *testing.T) {
+	ctx := t.Context()
+	image := "quay.io/example/nemo@sha256:" + strings.Repeat("c", 64)
+	t.Setenv(images.RelatedImageNemoGuardrailsServer, image)
+	t.Setenv(guardrailPolicyEnv, "test-policy")
+	t.Setenv(guardrailModeEnv, "")
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, evalhubv1.AddToScheme, nemov1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant", Labels: map[string]string{tenantLabel: ""}}}
+	outsider := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "outsider"}}
+	policy := testGuardrailPolicy(t, image)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance, tenant, outsider, policy).
+		WithStatusSubresource(&nemov1.NemoGuardrails{}, &appsv1.Deployment{}).Build()
+	r := &EvalHubReconciler{Client: c, Scheme: scheme, Namespace: guardrailTestNamespace}
+	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
+		t.Fatalf("unready operand should disable generation: config=%+v, err=%v", config, err)
+	}
+	name := generationGuardrailName(instance)
+	key := client.ObjectKey{Namespace: r.Namespace, Name: name}
+	operand := &nemov1.NemoGuardrails{}
+	if err := c.Get(ctx, key, operand); err != nil {
+		t.Fatal(err)
+	}
+	if ptr.Deref(operand.Spec.ExposeRoute, true) || !utils.RequiresAuth(operand) || operand.Annotations[nemo.GenerationChecksAnnotation] != "true" ||
+		len(operand.Spec.NetworkPolicy.AdditionalIngress) != 2 {
+		t.Fatalf("incorrect guardrail endpoint exposure: %+v", operand.Spec)
+	}
+	binding := &rbacv1.RoleBinding{}
+	if err := c.Get(ctx, key, binding); err != nil {
+		t.Fatal(err)
+	}
+	if len(binding.Subjects) != 2 || binding.Subjects[1].Namespace != tenant.Name || binding.Subjects[1].Name != generateJobsServiceAccountName(instance) {
+		t.Fatalf("unexpected guardrail subjects: %+v", binding.Subjects)
+	}
+	role := &rbacv1.Role{}
+	if err := c.Get(ctx, key, role); err != nil {
+		t.Fatal(err)
+	}
+	if len(role.Rules) != 1 || len(role.Rules[0].ResourceNames) != 1 || role.Rules[0].ResourceNames[0] != name ||
+		len(role.Rules[0].Verbs) != 1 || role.Rules[0].Verbs[0] != "get" {
+		t.Fatalf("guardrail authorization exceeds service lookup: %+v", role.Rules)
+	}
+
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	defer tlsServer.Close()
+	cert, err := x509.ParseCertificate(tlsServer.Certificate().Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+	source := &corev1.ConfigMap{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name + "-serving-ca"}, source); err != nil {
+		t.Fatal(err)
+	}
+	source.Data = map[string]string{servingCAKey: bundle}
+	if err := c.Update(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	operand.Status.Phase = utils.PhaseReady
+	if err := c.Status().Update(ctx, operand); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name, Generation: 1},
+		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{nemo.GenerationChecksPolicyAnnotation: string(policy.UID)}},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "nemo-guardrails", Image: image}}},
+		}}}
+	if err := c.Create(ctx, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
+		t.Fatalf("an old workload was accepted during rollout: config=%+v, err=%v", config, err)
+	}
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, AvailableReplicas: 1, UpdatedReplicas: 1}
+	if err := c.Status().Update(ctx, deployment); err != nil {
+		t.Fatal(err)
+	}
+	config, err := r.reconcileGenerationGuardrails(ctx, instance)
+	if err != nil || config == nil || config.Policy.Version != "test-v1" || config.Endpoint != nemo.GenerationChecksEndpoint(name, r.Namespace) {
+		t.Fatalf("ready, authenticated policy was not configured: config=%+v err=%v", config, err)
+	}
+	copy := &corev1.ConfigMap{}
+	tenantCA := client.ObjectKey{Namespace: tenant.Name, Name: config.CAConfigMap}
+	if err := c.Get(ctx, tenantCA, copy); err != nil || copy.Data[guardrailCABundleKey] != bundle {
+		t.Fatalf("job CA was not copied: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(tenant), tenant); err != nil {
+		t.Fatal(err)
+	}
+	tenant.Labels = nil
+	if err := c.Update(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileGenerationGuardrails(ctx, instance); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, binding); err != nil || len(binding.Subjects) != 1 {
+		t.Fatalf("removed tenant retained access: %+v %v", binding.Subjects, err)
+	}
+	if err := c.Delete(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
+		t.Fatalf("missing policy should disable generation: %+v %v", config, err)
+	}
+	if err := c.Get(ctx, key, binding); !apierrors.IsNotFound(err) {
+		t.Fatalf("guardrail grants survived policy removal: %v", err)
+	}
+	if err := c.Get(ctx, tenantCA, copy); !apierrors.IsNotFound(err) {
+		t.Fatalf("tenant CA survived policy removal: %v", err)
+	}
+}

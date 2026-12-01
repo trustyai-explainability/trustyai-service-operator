@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	routev1 "github.com/openshift/api/route/v1"
+	"github.com/stretchr/testify/require"
 	nemoguardrailsv1alpha1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/constants"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
@@ -905,5 +906,45 @@ func TestEnqueueNemoFromNetworkPolicyRequiresMatchingOwnerUID(t *testing.T) {
 	missing.Annotations[utils.OwnerNameAnnotation] = "does-not-exist"
 	if requests := reconciler.enqueueNemoFromNetworkPolicy(ctx, missing); len(requests) != 0 {
 		t.Fatalf("mapping = %#v, want none for an unknown custom resource", requests)
+	}
+}
+
+func TestEvalHubGenerationChecksOnlyRoutes(t *testing.T) {
+	scheme, owner := nemoNetworkPolicyFixture(t)
+	owner.Annotations = map[string]string{constants.AuthAnnotationKey: "true", GenerationChecksAnnotation: "true", GenerationChecksPolicyAnnotation: "policy-uid"}
+	expose := false
+	owner.Spec.ExposeRoute = &expose
+	owner.Spec.NemoConfigs = []nemoguardrailsv1alpha1.NemoConfig{{Name: "guardrails", Default: true, ConfigMaps: []string{"approved-policy"}}}
+	owner.Spec.NetworkPolicy = &nemoguardrailsv1alpha1.NemoNetworkPolicy{
+		AdditionalIngress: []nemoguardrailsv1alpha1.NemoIngressPeer{{
+			NamespaceSelector: nemoguardrailsv1alpha1.NemoLabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "tenant"}},
+			PodSelector:       nemoguardrailsv1alpha1.NemoLabelSelector{MatchLabels: map[string]string{"provider_id": "evalhub-collection-generation"}},
+		}},
+	}
+	desired, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
+	require.NoError(t, err)
+	require.Len(t, desired.Policy.Spec.Ingress, 1)
+	assertNemoNetworkPolicyPorts(t, desired.Policy.Spec.Ingress[0], testNemoAuthProxyListener)
+	peer := desired.Policy.Spec.Ingress[0].From[0]
+	require.Equal(t, "tenant", peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"])
+	require.Equal(t, "evalhub-collection-generation", peer.PodSelector.MatchLabels["provider_id"])
+
+	settings := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.ConfigMap, Namespace: owner.Namespace},
+		Data: map[string]string{nemoGuardrailsImageKey: "quay.io/trustyai/nemo:test", configMapKubeRBACProxyImageKey: "quay.io/trustyai/proxy:test"}}
+	policy := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "approved-policy", Namespace: owner.Namespace},
+		Data: map[string]string{"config.yaml": "models: []"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(owner, settings, policy).Build()
+	r := &NemoGuardrailsReconciler{Client: c, Scheme: scheme, Namespace: owner.Namespace}
+	deployment, err := r.createDeployment(t.Context(), owner, utils.CABundleInitContainerConfig{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "policy-uid", deployment.Spec.Template.Annotations[GenerationChecksPolicyAnnotation])
+	require.Len(t, deployment.Spec.Template.Spec.Containers, 2)
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		require.NotEqual(t, "kube-rbac-proxy-admin", container.Name)
+		if container.Name == "kube-rbac-proxy" {
+			require.Contains(t, container.Args, "--allow-paths=/v1/guardrail/checks")
+			require.Contains(t, container.Args, "--auth-token-audiences="+GenerationChecksEndpoint(owner.Name, owner.Namespace))
+			require.NotContains(t, container.Args, "--allow-paths=/v1/*,/v1/*/*")
+		}
 	}
 }

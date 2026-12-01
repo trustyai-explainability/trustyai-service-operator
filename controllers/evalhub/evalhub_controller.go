@@ -56,6 +56,7 @@ type EvalHubReconciler struct {
 	EventRecorder         record.EventRecorder
 }
 
+//+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=nemoguardrails,verbs=get;list;watch;create;patch;delete
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=evalhubs,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=evalhubs/proxy,verbs=get;create
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=evalhubs/status,verbs=get;update;patch
@@ -243,8 +244,19 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 
 	var evalHubConfigData map[string]string
 	err = tracing.WithPhase(ctx, spanReconcileConfigMap, func(ctx context.Context) error {
+		guardrails, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
+		switch {
+		case guardrailErr != nil:
+			log.Error(guardrailErr, "Collection generation guardrails could not be configured")
+			instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigurationInvalid", guardrailErr.Error(), corev1.ConditionFalse)
+			guardrails = nil
+		case guardrails != nil:
+			instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigured", "Collection generation guardrail settings are ready", corev1.ConditionTrue)
+		default:
+			instance.SetStatus("GenerationGuardrailsReady", "GuardrailsUnavailable", "Required collection generation guardrail wiring is unavailable", corev1.ConditionFalse)
+		}
 		var generateErr error
-		evalHubConfigData, generateErr = r.generateConfigData(ctx, instance)
+		evalHubConfigData, generateErr = r.generateConfigDataWithGuardrails(ctx, instance, guardrails)
 		if generateErr != nil {
 			log.Error(generateErr, "Failed to generate ConfigMap data")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to generate ConfigMap data: %v", generateErr), corev1.ConditionFalse)
@@ -558,6 +570,10 @@ func (r *EvalHubReconciler) handleDeletion(ctx context.Context, instance *evalhu
 	// Clean up cluster-scoped resources that won't be garbage collected
 	if err := r.cleanupClusterRoleBinding(ctx, instance); err != nil {
 		log.Error(err, "Failed to cleanup ClusterRoleBinding")
+		return RequeueWithError(err)
+	}
+
+	if err := r.cleanupGenerationGuardrails(ctx, instance); err != nil {
 		return RequeueWithError(err)
 	}
 

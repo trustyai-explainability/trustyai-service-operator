@@ -159,6 +159,10 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, updateErr
 		}
 	}
+	if generationChecksOnly(nemoGuardrails) && (!utils.RequiresAuth(nemoGuardrails) || nemoRouteExposureEnabled(nemoGuardrails) || nemoGuardrails.Spec.AIGatewayMode) {
+		return ctrl.Result{}, fmt.Errorf("EvalHub generation guardrails require authenticated internal-only placement")
+	}
+
 	// ====== Ensure that old CRs without ExposeRoute are set to ExposeRoute = true ====================================
 	if nemoGuardrails.Spec.ExposeRoute == nil {
 		exposeRouteTrue := true
@@ -322,6 +326,7 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		Owner:         nemoGuardrails,
 		Version:       constants.Version,
 		UseAuthProxy:  useAuthProxy,
+		ChecksOnly:    generationChecksOnly(nemoGuardrails),
 		WorkloadName:  identity.Name,
 		SelectorName:  identity.Selector,
 		PortName:      identity.PortName,
