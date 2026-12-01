@@ -26,6 +26,10 @@ spec:
             - /manager
           args:
             - --leader-elect
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
           env:
             - name: POD_NAMESPACE
               valueFrom:
