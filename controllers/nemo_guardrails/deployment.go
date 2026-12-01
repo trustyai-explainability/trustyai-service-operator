@@ -59,7 +59,6 @@ func (r *NemoGuardrailsReconciler) setAuthConfig(ctx context.Context, nemoGuardr
 		utils.LogErrorRetrieving(ctx, err, "oauth image from env var or configmap", constants.ConfigMap, r.Namespace)
 		return err
 	}
-	log.FromContext(ctx).Info("using AuthProxyImage " + authImage)
 
 	deploymentConfig.KubeRbacProxyConfig = &utils.KubeRBACProxyConfig{
 		Suffix:             "",
@@ -250,7 +249,6 @@ func (r *NemoGuardrailsReconciler) createDeployment(ctx context.Context, nemoGua
 		return nil, err
 	}
 	containerImages.NemoGuardrailsImage = nemoGuardrailsImage
-	log.FromContext(ctx).Info("using NemoGuardrailsImage " + nemoGuardrailsImage + " " + "from config map " + r.Namespace + ":" + constants.ConfigMap)
 
 	// ==== create deployment definition ================================================================================
 	targetNamespace := r.workloadNamespace(nemoGuardrails)
