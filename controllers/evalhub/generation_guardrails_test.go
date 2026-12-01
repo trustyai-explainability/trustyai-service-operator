@@ -20,9 +20,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const guardrailTestNamespace = "applications"
@@ -151,23 +153,57 @@ func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenan
 	if err := c.Update(ctx, source); err != nil {
 		t.Fatal(err)
 	}
+	// Mimic API-server UID assignment that the fake client omits.
+	operand.UID = "nemo-operand-uid"
+	if err := c.Update(ctx, operand); err != nil {
+		t.Fatal(err)
+	}
 	operand.Status.Phase = utils.PhaseReady
 	if err := c.Status().Update(ctx, operand); err != nil {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name, Generation: 1},
 		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
-			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{nemo.GenerationChecksPolicyAnnotation: string(policy.UID)}},
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{nemo.GenerationChecksPolicyAnnotation: generationGuardrailPolicyRevision(policy)}},
 			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "nemo-guardrails", Image: image}}},
 		}}}
+	if err := controllerutil.SetControllerReference(operand, deployment, scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Create(ctx, deployment); err != nil {
 		t.Fatal(err)
 	}
 	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
 		t.Fatalf("an old workload was accepted during rollout: config=%+v, err=%v", config, err)
 	}
-	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, AvailableReplicas: 1, UpdatedReplicas: 1}
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, AvailableReplicas: 1, UpdatedReplicas: 1, Replicas: 1}
 	if err := c.Status().Update(ctx, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
+		t.Fatalf("a stale Ready status without a Service was accepted: %+v %v", config, err)
+	}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name, Annotations: map[string]string{
+			"service.beta.openshift.io/serving-cert-secret-name": name + "-tls",
+		}},
+		Spec: corev1.ServiceSpec{
+			Type: corev1.ServiceTypeClusterIP, Selector: map[string]string{"app": name, "component": name},
+			Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(8000), Protocol: corev1.ProtocolTCP}},
+		},
+	}
+	if err := controllerutil.SetControllerReference(operand, service, scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, service); err != nil {
+		t.Fatal(err)
+	}
+	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
+		t.Fatalf("an unauthenticated Service was accepted: %+v %v", config, err)
+	}
+	service.Spec.Ports[0].Port = 443
+	service.Spec.Ports[0].TargetPort = intstr.FromInt32(8443)
+	if err := c.Update(ctx, service); err != nil {
 		t.Fatal(err)
 	}
 	config, err := r.reconcileGenerationGuardrails(ctx, instance)

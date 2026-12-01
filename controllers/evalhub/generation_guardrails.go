@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
@@ -205,6 +206,7 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 		return nil, err
 	}
 	name := generationGuardrailName(instance)
+	policyRevision := generationGuardrailPolicyRevision(policyCM)
 	operand := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name}}
 	change, err := controllerutil.CreateOrPatch(ctx, r.Client, operand, func() error {
 		if err := r.ownGuardrailResource(instance, operand); err != nil {
@@ -212,7 +214,7 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 		}
 		operand.Annotations[constants.AuthAnnotationKey] = "true"
 		operand.Annotations[nemo.GenerationChecksAnnotation] = "true"
-		operand.Annotations[nemo.GenerationChecksPolicyAnnotation] = string(policyCM.UID)
+		operand.Annotations[nemo.GenerationChecksPolicyAnnotation] = policyRevision
 		operand.Spec = nemov1.NemoGuardrailsSpec{
 			ExposeRoute:   ptr.To(false),
 			NemoConfigs:   []nemov1.NemoConfig{{Name: "evalhub-generation", ConfigMaps: []string{policyName}, Default: true}},
@@ -249,14 +251,9 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	if change != controllerutil.OperationResultNone || operand.Status.Phase != utils.PhaseReady || !x509.NewCertPool().AppendCertsFromPEM([]byte(bundle)) {
 		return nil, nil
 	}
-	deployment := &appsv1.Deployment{}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(operand), deployment); err != nil {
-		return nil, client.IgnoreNotFound(err)
-	}
-	if deployment.Spec.Template.Annotations[nemo.GenerationChecksPolicyAnnotation] != string(policyCM.UID) ||
-		deployment.Status.ObservedGeneration != deployment.Generation || deployment.Status.AvailableReplicas < ptr.Deref(deployment.Spec.Replicas, 1) ||
-		deployment.Status.UpdatedReplicas < ptr.Deref(deployment.Spec.Replicas, 1) || !guardrailDeploymentUsesImage(deployment, image) {
-		return nil, nil
+	ready, err := r.generationGuardrailWorkloadReady(ctx, operand, policyRevision, image)
+	if err != nil || !ready {
+		return nil, err
 	}
 	caName := name + "-ca"
 	for _, ns := range namespaces {
@@ -274,6 +271,40 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	return &generationGuardrailsConfig{
 		Mode: mode, Endpoint: nemo.GenerationChecksEndpoint(name, r.Namespace), CAConfigMap: caName, Policy: policy,
 	}, r.pruneGuardrailBundles(ctx, instance, namespaces)
+}
+
+func generationGuardrailPolicyRevision(policy *corev1.ConfigMap) string {
+	// ConfigMap immutability protects data. Include the contract annotation so
+	// a metadata change also requires a Deployment rollout before publishing.
+	digest := sha256.Sum256([]byte(string(policy.UID) + "\x00" + policy.Annotations[guardrailContractAnnotation]))
+	return fmt.Sprintf("%x", digest[:])
+}
+
+func (r *EvalHubReconciler) generationGuardrailWorkloadReady(ctx context.Context, operand *nemov1.NemoGuardrails, policyRevision, image string) (bool, error) {
+	key := client.ObjectKeyFromObject(operand)
+	deployment := &appsv1.Deployment{}
+	if err := r.Get(ctx, key, deployment); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	replicas := ptr.Deref(deployment.Spec.Replicas, 1)
+	if !utils.IsOwnedBy(deployment, operand) || deployment.Spec.Template.Annotations[nemo.GenerationChecksPolicyAnnotation] != policyRevision ||
+		replicas < 1 || deployment.Status.ObservedGeneration != deployment.Generation || deployment.Status.AvailableReplicas < replicas ||
+		deployment.Status.UpdatedReplicas < replicas || deployment.Status.Replicas != deployment.Status.UpdatedReplicas ||
+		!guardrailDeploymentUsesImage(deployment, image) {
+		return false, nil
+	}
+	service := &corev1.Service{}
+	if err := r.Get(ctx, key, service); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if !utils.IsOwnedBy(service, operand) || service.Spec.Type != corev1.ServiceTypeClusterIP ||
+		len(service.Spec.ExternalIPs) != 0 || len(service.Spec.Ports) != 1 ||
+		service.Annotations["service.beta.openshift.io/serving-cert-secret-name"] != operand.Name+"-tls" ||
+		!maps.Equal(service.Spec.Selector, map[string]string{"app": operand.Name, "component": operand.Name}) {
+		return false, nil
+	}
+	port := service.Spec.Ports[0]
+	return port.Protocol == corev1.ProtocolTCP && port.Port == 443 && port.TargetPort.IntVal == 8443, nil
 }
 
 func guardrailDeploymentUsesImage(deployment *appsv1.Deployment, image string) bool {
