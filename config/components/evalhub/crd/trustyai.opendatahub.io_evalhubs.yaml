@@ -301,7 +301,7 @@ spec:
                       created for EvalHub benchmark pods (Kubernetes quantity, e.g. "20Gi").
                       Omit to use the EvalHub default (5Gi).
                     maxLength: 64
-                    pattern: ^([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$
+                    pattern: ^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$
                     type: string
                   testDataTimeout:
                     description: |-
