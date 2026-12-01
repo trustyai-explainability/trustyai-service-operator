@@ -21,4 +21,8 @@ var _ = Describe("paramsEnvMap", func() {
 	It("uses the ODH EvalHub inspectai adapter image for the inspect provider", func() {
 		Expect(paramsEnvMap["evalhub-provider-inspect-image"]).To(Equal("RELATED_IMAGE_ODH_EVAL_HUB_INSPECTAI_IMAGE"))
 	})
+
+	It("uses the ODH EvalHub pyrit adapter image for the pyrit provider", func() {
+		Expect(paramsEnvMap["evalhub-provider-pyrit-image"]).To(Equal("RELATED_IMAGE_ODH_EVAL_HUB_PYRIT_IMAGE"))
+	})
 })
