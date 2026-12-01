@@ -3,6 +3,7 @@ package nemo_guardrails
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	nemoguardrailsv1alpha1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
@@ -176,6 +177,11 @@ func nemoAdditionalIngressPorts(
 	index int,
 ) ([]networkingv1.NetworkPolicyPort, error) {
 	ports := []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(nemoIngressListenerPort(instance))}
+	if generationChecksOnly(instance) && slices.ContainsFunc(peer.Listeners, func(listener nemoguardrailsv1alpha1.NemoListener) bool {
+		return listener != nemoguardrailsv1alpha1.NemoListenerPublic
+	}) {
+		return nil, fmt.Errorf("networkPolicy.additionalIngress[%d] may only use the public checks listener for generation guardrails", index)
+	}
 	if !peer.WantsAdminListener() {
 		return ports, nil
 	}
@@ -296,9 +302,6 @@ func buildNemoGuardrailsNetworkPolicy(instance *nemoguardrailsv1alpha1.NemoGuard
 	}
 	if instance.Spec.NetworkPolicy != nil {
 		for index, peer := range instance.Spec.NetworkPolicy.AdditionalIngress {
-			if generationChecksOnly(instance) && len(peer.Listeners) != 0 {
-				return utils.WorkloadNetworkPolicy{}, fmt.Errorf("generation guardrail ingress may only use the public checks listener")
-			}
 			ports, err := nemoAdditionalIngressPorts(instance, peer, index)
 			if err != nil {
 				return utils.WorkloadNetworkPolicy{}, err

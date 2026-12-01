@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -42,6 +43,10 @@ const (
 	guardrailContractAnnotation = "trustyai.opendatahub.io/evalhub-generation-guardrails-contract"
 	guardrailCABundleKey        = "ca-bundle.crt"
 	servingCAKey                = "service-ca.crt"
+
+	// The NeMo CRD bounds the peer list and each selector's values.
+	maxGuardrailIngressPeers      = 32
+	maxGuardrailNamespacesPerPeer = 32
 )
 
 type generationGuardrailsConfig struct {
@@ -166,6 +171,27 @@ func (r *EvalHubReconciler) generationGuardrailNamespaces(ctx context.Context, i
 	return names, nil
 }
 
+func generationGuardrailIngress(instance *evalhubv1.EvalHub, namespaces []string) ([]nemov1.NemoIngressPeer, error) {
+	const maxNamespaces = maxGuardrailIngressPeers * maxGuardrailNamespacesPerPeer
+	if len(namespaces) > maxNamespaces {
+		return nil, fmt.Errorf("generation guardrails support at most %d namespaces including the EvalHub namespace, got %d", maxNamespaces, len(namespaces))
+	}
+	var peers []nemov1.NemoIngressPeer
+	for names := range slices.Chunk(namespaces, maxGuardrailNamespacesPerPeer) {
+		peers = append(peers, nemov1.NemoIngressPeer{
+			NamespaceSelector: nemov1.NemoLabelSelector{MatchExpressions: []nemov1.NemoLabelSelectorRequirement{{
+				Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: names,
+			}}},
+			PodSelector: nemov1.NemoLabelSelector{MatchLabels: map[string]string{
+				"app": "evalhub", "component": "evaluation-job", "provider_id": "evalhub-collection-generation",
+				"evalhub_instance_name": instance.Name, "evalhub_instance_namespace": instance.Namespace,
+			}},
+			Listeners: []nemov1.NemoListener{nemov1.NemoListenerPublic},
+		})
+	}
+	return peers, nil
+}
+
 // reconcileGenerationGuardrails keeps generation disabled until its operator-owned
 // policy, service, and CA are ready. Existing evaluation workloads can continue.
 func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, instance *evalhubv1.EvalHub) (*generationGuardrailsConfig, error) {
@@ -205,6 +231,10 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	if err != nil {
 		return nil, err
 	}
+	peers, err := generationGuardrailIngress(instance, namespaces)
+	if err != nil {
+		return nil, err
+	}
 	name := generationGuardrailName(instance)
 	policyRevision := generationGuardrailPolicyRevision(policyCM)
 	operand := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name}}
@@ -215,19 +245,12 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 		operand.Annotations[constants.AuthAnnotationKey] = "true"
 		operand.Annotations[nemo.GenerationChecksAnnotation] = "true"
 		operand.Annotations[nemo.GenerationChecksPolicyAnnotation] = policyRevision
+		// Match the CRD's defaults so an unchanged operand needs no patch.
 		operand.Spec = nemov1.NemoGuardrailsSpec{
+			Replicas:      ptr.To[int32](1),
 			ExposeRoute:   ptr.To(false),
 			NemoConfigs:   []nemov1.NemoConfig{{Name: "evalhub-generation", ConfigMaps: []string{policyName}, Default: true}},
-			NetworkPolicy: &nemov1.NemoNetworkPolicy{},
-		}
-		for _, ns := range namespaces {
-			operand.Spec.NetworkPolicy.AdditionalIngress = append(operand.Spec.NetworkPolicy.AdditionalIngress, nemov1.NemoIngressPeer{
-				NamespaceSelector: nemov1.NemoLabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
-				PodSelector: nemov1.NemoLabelSelector{MatchLabels: map[string]string{
-					"app": "evalhub", "component": "evaluation-job", "provider_id": "evalhub-collection-generation",
-					"evalhub_instance_name": instance.Name, "evalhub_instance_namespace": instance.Namespace,
-				}},
-			})
+			NetworkPolicy: &nemov1.NemoNetworkPolicy{AdditionalIngress: peers},
 		}
 		return nil
 	})

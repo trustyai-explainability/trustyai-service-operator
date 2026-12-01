@@ -929,6 +929,18 @@ func TestEvalHubGenerationChecksOnlyRoutes(t *testing.T) {
 	require.Equal(t, "tenant", peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"])
 	require.Equal(t, "evalhub-collection-generation", peer.PodSelector.MatchLabels["provider_id"])
 
+	additionalIngress := &owner.Spec.NetworkPolicy.AdditionalIngress[0]
+	additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerPublic}
+	explicitPublic, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
+	require.NoError(t, err)
+	require.Equal(t, desired.Policy.Spec.Ingress, explicitPublic.Policy.Spec.Ingress)
+	for _, listener := range []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerAdmin, "Unknown"} {
+		additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerPublic, listener}
+		_, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
+		require.ErrorContains(t, err, "may only use the public checks listener")
+	}
+	additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerPublic}
+
 	settings := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.ConfigMap, Namespace: owner.Namespace},
 		Data: map[string]string{nemoGuardrailsImageKey: "quay.io/trustyai/nemo:test", configMapKubeRBACProxyImageKey: "quay.io/trustyai/proxy:test"}}
 	policy := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "approved-policy", Namespace: owner.Namespace},

@@ -4,11 +4,15 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	evalhubv1 "github.com/trustyai-explainability/trustyai-service-operator/api/evalhub/v1"
 	nemov1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/images"
@@ -19,6 +23,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -29,7 +34,10 @@ import (
 
 const guardrailTestNamespace = "applications"
 
-func testGuardrailPolicy(t *testing.T, image string) *corev1.ConfigMap {
+func testGuardrailPolicy(t interface {
+	Helper()
+	Fatal(...any)
+}, image string) *corev1.ConfigMap {
 	t.Helper()
 	contract, err := json.Marshal(map[string]any{
 		"image": image,
@@ -90,6 +98,52 @@ func TestGuardrailDevelopmentModeRequiresOperatorDesignation(t *testing.T) {
 	}
 }
 
+func TestGenerationGuardrailIngressBatchesNamespaces(t *testing.T) {
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns"}}
+	namespaces := []string{instance.Namespace}
+	for i := 1; i <= 1024; i++ {
+		namespaces = append(namespaces, fmt.Sprintf("tenant-%04d", i))
+	}
+	for _, tc := range []struct {
+		namespaces int
+		peers      int
+	}{
+		{namespaces: 32, peers: 1},
+		{namespaces: 33, peers: 2},
+		{namespaces: 1024, peers: 32},
+	} {
+		t.Run(fmt.Sprint(tc.namespaces), func(t *testing.T) {
+			allowed := namespaces[:tc.namespaces]
+			peers, err := generationGuardrailIngress(instance, allowed)
+			if err != nil || len(peers) != tc.peers {
+				t.Fatalf("want %d peers, got %d: %v", tc.peers, len(peers), err)
+			}
+			var selected []string
+			for _, peer := range peers {
+				if len(peer.NamespaceSelector.MatchExpressions) != 1 {
+					t.Fatalf("unexpected selector: %+v", peer.NamespaceSelector)
+				}
+				values := peer.NamespaceSelector.MatchExpressions[0].Values
+				if len(values) > 32 {
+					t.Fatalf("selector has %d values, beyond the CRD limit", len(values))
+				}
+				namespaceLabel := peer.NamespaceSelector.LabelSelector()
+				selector, err := metav1.LabelSelectorAsSelector(&namespaceLabel)
+				if err != nil || selector.Matches(labels.Set{"kubernetes.io/metadata.name": "outsider"}) {
+					t.Fatalf("namespace selector is invalid or allows an unlisted namespace: %+v (%v)", namespaceLabel, err)
+				}
+				selected = append(selected, values...)
+			}
+			if !slices.Equal(allowed, selected) {
+				t.Fatal("ingress selectors did not preserve the set of allowed namespaces")
+			}
+		})
+	}
+	if peers, err := generationGuardrailIngress(instance, namespaces); err == nil || peers != nil {
+		t.Fatalf("namespaces above the CRD limit must be rejected: %v", err)
+	}
+}
+
 func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenantAccess(t *testing.T) {
 	ctx := t.Context()
 	image := "quay.io/example/nemo@sha256:" + strings.Repeat("c", 64)
@@ -119,8 +173,13 @@ func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenan
 		t.Fatal(err)
 	}
 	if ptr.Deref(operand.Spec.ExposeRoute, true) || !utils.RequiresAuth(operand) || operand.Annotations[nemo.GenerationChecksAnnotation] != "true" ||
-		len(operand.Spec.NetworkPolicy.AdditionalIngress) != 2 {
+		ptr.Deref(operand.Spec.Replicas, 0) != 1 || len(operand.Spec.NetworkPolicy.AdditionalIngress) != 1 {
 		t.Fatalf("incorrect guardrail endpoint exposure: %+v", operand.Spec)
+	}
+	if peer := operand.Spec.NetworkPolicy.AdditionalIngress[0]; !slices.Equal(peer.Listeners, []nemov1.NemoListener{nemov1.NemoListenerPublic}) ||
+		len(peer.NamespaceSelector.MatchExpressions) != 1 ||
+		!slices.Equal(peer.NamespaceSelector.MatchExpressions[0].Values, []string{instance.Namespace, tenant.Name}) {
+		t.Fatalf("incorrect peer for the instance and tenant: %+v", peer)
 	}
 	binding := &rbacv1.RoleBinding{}
 	if err := c.Get(ctx, key, binding); err != nil {
@@ -241,3 +300,36 @@ func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenan
 		t.Fatalf("tenant CA survived policy removal: %v", err)
 	}
 }
+
+var _ = Describe("EvalHub generation guardrail operand", func() {
+	It("converges with the real NeMo CRD defaults", func() {
+		image := "quay.io/example/nemo@sha256:" + strings.Repeat("c", 64)
+		GinkgoT().Setenv(images.RelatedImageNemoGuardrailsServer, image)
+		GinkgoT().Setenv(guardrailPolicyEnv, "test-policy")
+		GinkgoT().Setenv(guardrailModeEnv, guardrailRequired)
+
+		Expect(k8sClient.Create(ctx, createNamespace(guardrailTestNamespace))).To(Succeed())
+		policy := testGuardrailPolicy(GinkgoT(), image)
+		policy.UID = ""
+		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+
+		instance := createEvalHubInstance("idempotency-test", guardrailTestNamespace)
+		Expect(k8sClient.Create(ctx, instance)).To(Succeed())
+		r := &EvalHubReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Namespace: guardrailTestNamespace}
+
+		_, err := r.reconcileGenerationGuardrails(ctx, instance)
+		Expect(err).NotTo(HaveOccurred())
+		key := client.ObjectKey{Namespace: r.Namespace, Name: generationGuardrailName(instance)}
+		operand := &nemov1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, key, operand)).To(Succeed())
+		Expect(operand.Spec.Replicas).To(HaveValue(Equal(int32(1))))
+		Expect(operand.Spec.NetworkPolicy.AdditionalIngress).To(HaveLen(1))
+		Expect(operand.Spec.NetworkPolicy.AdditionalIngress[0].Listeners).To(Equal([]nemov1.NemoListener{nemov1.NemoListenerPublic}))
+
+		_, err = r.reconcileGenerationGuardrails(ctx, instance)
+		Expect(err).NotTo(HaveOccurred())
+		reconciled := &nemov1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, key, reconciled)).To(Succeed())
+		Expect(reconciled.ResourceVersion).To(Equal(operand.ResourceVersion))
+	})
+})
