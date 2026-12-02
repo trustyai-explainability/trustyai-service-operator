@@ -113,6 +113,13 @@ type EvalHubInitSpec struct {
 	// +kubebuilder:validation:Pattern=`^((\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+)$`
 	// +optional
 	TestDataTimeout string `json:"testDataTimeout,omitempty"`
+	// TestDataSizeLimit configures the sizeLimit of the test-data emptyDir volume
+	// created for EvalHub benchmark pods (Kubernetes quantity, e.g. "20Gi").
+	// Omit to use the EvalHub default (5Gi).
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$`
+	// +optional
+	TestDataSizeLimit string `json:"testDataSizeLimit,omitempty"`
 }
 
 // EvalHubMCPSpec defines the optional MCP server deployment configuration.

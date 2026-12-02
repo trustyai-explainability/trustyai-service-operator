@@ -295,6 +295,14 @@ spec:
                 description: Init configures eval-runtime-init containers launched
                   by EvalHub, not EvalHub startup.
                 properties:
+                  testDataSizeLimit:
+                    description: |-
+                      TestDataSizeLimit configures the sizeLimit of the test-data emptyDir volume
+                      created for EvalHub benchmark pods (Kubernetes quantity, e.g. "20Gi").
+                      Omit to use the EvalHub default (5Gi).
+                    maxLength: 64
+                    pattern: ^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$
+                    type: string
                   testDataTimeout:
                     description: |-
                       TestDataTimeout configures the timeout for eval-runtime-init test-data downloads.
