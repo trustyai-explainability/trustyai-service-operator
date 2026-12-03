@@ -148,6 +148,13 @@ func (r *TrustyAIModuleReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			logger.Info("Blocking deployment due to missing dependencies")
 			return ctrl.Result{RequeueAfter: time.Duration(DefaultRequeueInterval) * time.Second}, nil
 		}
+		// The pinned precondition library omits metadata for successful checks.
+		if dependency := condMgr.GetCondition(ConditionTypeDependenciesAvailable); dependency != nil && dependency.Status == metav1.ConditionTrue {
+			dependency.Reason = "PreConditionSucceeded"
+			dependency.Message = "At least one Prometheus instance exists"
+			dependency.Severity = common.ConditionSeverityError
+			conditions.SetStatusCondition(module, *dependency)
+		}
 	} else {
 		condMgr.MarkTrue(ConditionTypeDependenciesAvailable,
 			conditions.WithReason("ChecksSkipped"),
@@ -161,6 +168,7 @@ func (r *TrustyAIModuleReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			conditions.WithMessage("Dependency checks skipped (test mode)"),
 			conditions.WithObservedGeneration(module.Generation),
 		)
+		setPrometheusAvailability(module, metav1.ConditionUnknown, "ChecksSkipped", "Dependency checks skipped (test mode)")
 	}
 
 	if err := r.reconcileComponent(ctx, module, condMgr, enabledServices); err != nil {

@@ -530,6 +530,10 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 			deps := moduleCondition(module, ConditionTypeDependenciesAvailable)
 			Expect(deps).NotTo(BeNil())
 			Expect(deps.Status).To(Equal(metav1.ConditionFalse))
+			prometheus := moduleCondition(module, ConditionTypePrometheusAvailable)
+			Expect(prometheus).NotTo(BeNil())
+			Expect(prometheus.Status).To(Equal(metav1.ConditionFalse))
+			Expect(prometheus.Reason).To(Equal("NotInstalled"))
 
 			// A stale True must not survive a pass that observed the API absent.
 			serving := moduleCondition(module, ConditionTypeKServeAvailable)
@@ -542,6 +546,85 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 			if provisioning := moduleCondition(module, string(common.ConditionTypeProvisioningSucceeded)); provisioning != nil {
 				Expect(provisioning.Status).NotTo(Equal(metav1.ConditionTrue))
 			}
+		})
+
+		It("reports Prometheus outages and recovery while healthy workloads stay ready", func() {
+			module := &platformv1alpha1.TrustyAI{
+				ObjectMeta: metav1.ObjectMeta{Name: trustyAIInstanceName, Finalizers: []string{FinalizerName}},
+			}
+			Expect(k8sClient.Create(ctx, module)).To(Succeed())
+			r := newReconciler()
+			r.SkipDependencyChecks = false
+			reconcileOnce := func() {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, typeNamespacedName, module)).To(Succeed())
+			}
+			expectAvailability := func(status metav1.ConditionStatus, reason string) *common.Condition {
+				condition := moduleCondition(module, ConditionTypePrometheusAvailable)
+				Expect(condition).NotTo(BeNil())
+				Expect(condition.Status).To(Equal(status))
+				Expect(condition.Reason).To(Equal(reason))
+				Expect(condition.Severity).To(Equal(common.ConditionSeverityInfo))
+				Expect(condition.ObservedGeneration).To(Equal(module.Generation))
+				return condition
+			}
+
+			reconcileOnce()
+			Expect(module.Status.Phase).To(Equal(common.PhaseNotReady))
+			Expect(moduleCondition(module, ConditionTypeDependenciesAvailable).Status).To(Equal(metav1.ConditionFalse))
+			expectAvailability(metav1.ConditionFalse, "NoInstances")
+
+			prometheus := &unstructured.Unstructured{}
+			prometheus.SetGroupVersionKind(prometheusGVK)
+			prometheus.SetNamespace(testNamespace)
+			prometheus.SetName("hollow")
+			Expect(k8sClient.Create(ctx, prometheus)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, prometheus)
+
+			reconcileOnce()
+			Expect(module.Status.Phase).To(Equal(common.PhaseReady))
+			dependency := moduleCondition(module, ConditionTypeDependenciesAvailable)
+			Expect(dependency.Status).To(Equal(metav1.ConditionTrue))
+			Expect(dependency.Reason).To(Equal("PreConditionSucceeded"))
+			Expect(dependency.Message).To(Equal("At least one Prometheus instance exists"))
+			Expect(expectAvailability(metav1.ConditionFalse, "InstanceNotRunning").Message).
+				To(ContainSubstring("default/hollow — no availability status reported"))
+
+			const readyType = string(common.ConditionTypeReady)
+			reconcileOnce()
+			ready := moduleCondition(module, readyType)
+			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+			setReplicas := func(replicas int64) {
+				Expect(unstructured.SetNestedField(prometheus.Object, replicas, "status", "availableReplicas")).To(Succeed())
+				Expect(k8sClient.Status().Update(ctx, prometheus)).To(Succeed())
+				reconcileOnce()
+				Expect(moduleCondition(module, readyType)).To(Equal(ready))
+			}
+			setReplicas(1)
+			expectAvailability(metav1.ConditionTrue, "Available")
+			setReplicas(0)
+			expectAvailability(metav1.ConditionFalse, "InstanceNotRunning")
+			setReplicas(1)
+			expectAvailability(metav1.ConditionTrue, "Available")
+
+			Expect(unstructured.SetNestedField(prometheus.Object, true, "spec", "paused")).To(Succeed())
+			Expect(k8sClient.Update(ctx, prometheus)).To(Succeed())
+			reconcileOnce()
+			Expect(expectAvailability(metav1.ConditionFalse, "InstanceNotRunning").Message).
+				To(ContainSubstring("reconciliation is paused"))
+			Expect(moduleCondition(module, readyType)).To(Equal(ready))
+
+			unstructured.RemoveNestedField(prometheus.Object, "spec", "paused")
+			Expect(k8sClient.Update(ctx, prometheus)).To(Succeed())
+			unstructured.RemoveNestedField(prometheus.Object, "status", "availableReplicas")
+			Expect(unstructured.SetNestedSlice(prometheus.Object, []interface{}{
+				map[string]interface{}{"type": "Available", "status": "True", "observedGeneration": prometheus.GetGeneration()},
+			}, "status", "conditions")).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, prometheus)).To(Succeed())
+			reconcileOnce()
+			expectAvailability(metav1.ConditionTrue, "Available")
+			Expect(moduleCondition(module, readyType)).To(Equal(ready))
 		})
 	})
 })
