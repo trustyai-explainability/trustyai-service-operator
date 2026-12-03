@@ -156,6 +156,13 @@ vars:
       apiVersion: v1
     fieldref:
       fieldpath: data.evalhub-provider-atif-image
+  - name: evalhub-provider-pyrit-image
+    objref:
+      kind: ConfigMap
+      name: config
+      apiVersion: v1
+    fieldref:
+      fieldpath: data.evalhub-provider-pyrit-image
   - name: lmes-pod-image
     objref:
       kind: ConfigMap

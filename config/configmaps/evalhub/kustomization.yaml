@@ -13,6 +13,7 @@ resources:
   - provider-lm-evaluation-harness.yaml
   - provider-mteb.yaml
   - provider-nemo-guardrails.yaml
+  - provider-pyrit.yaml
   - provider-ragas.yaml
   - provider-ruler.yaml
   - provider-tooleval.yaml

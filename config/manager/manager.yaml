@@ -60,6 +60,8 @@ spec:
               value: $(evalhub-provider-lighteval-image)
             - name: RELATED_IMAGE_ODH_EVAL_HUB_INSPECTAI_IMAGE
               value: $(evalhub-provider-inspect-image)
+            - name: RELATED_IMAGE_ODH_EVAL_HUB_PYRIT_IMAGE
+              value: $(evalhub-provider-pyrit-image)
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
