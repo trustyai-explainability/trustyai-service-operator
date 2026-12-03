@@ -35,6 +35,10 @@ spec:
             # --enable-services will be set by overlays based on which components are included
           image: $(trustyaiOperatorImage)
           name: manager
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
           env:
             - name: GOMEMLIMIT
               value: "630MiB"
