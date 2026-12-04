@@ -17,10 +17,13 @@ import (
 // operator-managed.
 //
 // When opendatahub.io/managed is not "true" (absent or any other value), user
-// changes to that Deployment's container resources and replicas are preserved
-// across reconcile. That matches the platform allowlist contract (ODS-2664 /
-// RHOAIENG-12811 / RHOAIENG-101065). Other fields (image, args, env, probes,
-// volumes) continue to come from the rendered manifest.
+// changes to that Deployment's container resources and positive replicas are
+// preserved across reconcile. That matches the platform allowlist contract
+// (ODS-2664 / RHOAIENG-12811 / RHOAIENG-101065). Live replicas < 1 are not
+// treated as a customization: copying 0 into the SSA payload would force-own
+// a scaled-to-zero Deployment under the module field manager and leave a
+// Managed TrustyAI instance permanently NotReady. Other fields (image, args,
+// env, probes, volumes) continue to come from the rendered manifest.
 //
 // Setting opendatahub.io/managed=true disables the merge and reapplies the
 // manifest values (used to restore defaults after a customization).
@@ -52,9 +55,45 @@ func NewModuleDeployer() *deploy.Deployer {
 
 // mergeOperatorDeployment preserves resources/replicas only for the TrustyAI
 // service-operator Deployment. All other Deployments are left as rendered.
+// Live replicas < 1 are discarded so the manifest default (typically 1) wins.
 func mergeOperatorDeployment(existing, desired *unstructured.Unstructured) error {
 	if desired == nil || desired.GetName() != OperatorDeploymentName {
 		return nil
 	}
-	return deploy.MergeDeployments(existing, desired)
+
+	manifestReplicas, hasManifestReplicas, err := unstructured.NestedFieldNoCopy(desired.Object, "spec", "replicas")
+	if err != nil {
+		return err
+	}
+
+	if err := deploy.MergeDeployments(existing, desired); err != nil {
+		return err
+	}
+
+	liveReplicas, hasLiveReplicas, err := unstructured.NestedFieldNoCopy(existing.Object, "spec", "replicas")
+	if err != nil {
+		return err
+	}
+	if hasLiveReplicas && replicaCount(liveReplicas) >= 1 {
+		return nil
+	}
+	if !hasManifestReplicas {
+		return nil
+	}
+	return unstructured.SetNestedField(desired.Object, manifestReplicas, "spec", "replicas")
+}
+
+func replicaCount(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
 }

@@ -27,6 +27,39 @@ func TestMergeOperatorDeploymentIgnoresOtherDeployments(t *testing.T) {
 	g.Expect(cpuLimit(desired)).To(Equal("900m"))
 }
 
+func TestMergeOperatorDeploymentRejectsZeroReplicas(t *testing.T) {
+	g := NewWithT(t)
+
+	existing := deploymentWithCPU(OperatorDeploymentName, "1001m")
+	g.Expect(unstructured.SetNestedField(existing.Object, int64(0), "spec", "replicas")).To(Succeed())
+
+	desired := deploymentWithCPU(OperatorDeploymentName, "900m")
+	g.Expect(unstructured.SetNestedField(desired.Object, int64(1), "spec", "replicas")).To(Succeed())
+
+	g.Expect(mergeOperatorDeployment(existing, desired)).To(Succeed())
+	replicas, found, err := unstructured.NestedInt64(desired.Object, "spec", "replicas")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(replicas).To(Equal(int64(1)))
+	g.Expect(cpuLimit(desired)).To(Equal("1001m"))
+}
+
+func TestMergeOperatorDeploymentPreservesPositiveReplicas(t *testing.T) {
+	g := NewWithT(t)
+
+	existing := deploymentWithCPU(OperatorDeploymentName, "1001m")
+	g.Expect(unstructured.SetNestedField(existing.Object, int64(2), "spec", "replicas")).To(Succeed())
+
+	desired := deploymentWithCPU(OperatorDeploymentName, "900m")
+	g.Expect(unstructured.SetNestedField(desired.Object, int64(1), "spec", "replicas")).To(Succeed())
+
+	g.Expect(mergeOperatorDeployment(existing, desired)).To(Succeed())
+	replicas, found, err := unstructured.NestedInt64(desired.Object, "spec", "replicas")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(replicas).To(Equal(int64(2)))
+}
+
 func deploymentWithCPU(name, cpu string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1",
