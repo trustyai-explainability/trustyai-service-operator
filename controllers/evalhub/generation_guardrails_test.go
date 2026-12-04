@@ -464,3 +464,54 @@ func TestCleanupGenerationGuardrailsSkipsPruneWhenNothingProvisioned(t *testing.
 		t.Fatalf("owned operand was not deleted: %v", err)
 	}
 }
+
+// configMapListFailer makes the cluster-wide ConfigMap list (bundle pruning) fail
+// on demand so the cleanup retry path can be exercised.
+type configMapListFailer struct {
+	client.Client
+	fail bool
+}
+
+func (c *configMapListFailer) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.ConfigMapList); ok && c.fail {
+		return errors.New("simulated ConfigMap list failure")
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestCleanupGenerationGuardrailsRetriesPruneWhenListFails(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, evalhubv1.AddToScheme, nemov1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	name := generationGuardrailName(instance)
+	// The serving-CA ConfigMap is the cleanup marker that pruning may be required.
+	source := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Namespace: guardrailTestNamespace,
+		Name:      name + "-serving-ca",
+		UID:       "source-uid",
+		Labels:    map[string]string{utils.OwnerUIDLabel: "hub-uid"},
+	}}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance, source).Build()
+	failer := &configMapListFailer{Client: base, fail: true}
+	r := &EvalHubReconciler{Client: failer, Scheme: scheme, Namespace: guardrailTestNamespace}
+
+	if err := r.cleanupGenerationGuardrails(ctx, instance); err == nil || !strings.Contains(err.Error(), "simulated ConfigMap list failure") {
+		t.Fatalf("expected the prune failure to be reported, got %v", err)
+	}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(source), &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("serving-CA marker was removed before pruning succeeded: %v", err)
+	}
+
+	failer.fail = false
+	if err := r.cleanupGenerationGuardrails(ctx, instance); err != nil {
+		t.Fatalf("retry after a failed prune should succeed: %v", err)
+	}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(source), &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("serving-CA marker was not removed after a successful prune: %v", err)
+	}
+}

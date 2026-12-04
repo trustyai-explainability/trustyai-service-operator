@@ -306,6 +306,20 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	}, r.pruneGuardrailBundles(ctx, instance, namespaces)
 }
 
+// applyGenerationGuardrailsStatus records the collection-generation guardrail
+// state on the instance, using the same conditions everywhere the reconcile
+// evaluates it.
+func applyGenerationGuardrailsStatus(instance *evalhubv1.EvalHub, guardrails *generationGuardrailsConfig, guardrailErr error) {
+	switch {
+	case guardrailErr != nil:
+		instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigurationInvalid", guardrailErr.Error(), corev1.ConditionFalse)
+	case guardrails != nil:
+		instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigured", "Collection generation guardrail settings are ready", corev1.ConditionTrue)
+	default:
+		instance.SetStatus("GenerationGuardrailsReady", "GuardrailsUnavailable", "Required collection generation guardrail wiring is unavailable", corev1.ConditionFalse)
+	}
+}
+
 func generationGuardrailPolicyRevision(policy *corev1.ConfigMap) string {
 	// ConfigMap immutability protects data. Include the contract annotation so
 	// a metadata change also requires a Deployment rollout before publishing.
@@ -414,7 +428,6 @@ func (r *EvalHubReconciler) cleanupGenerationGuardrails(ctx context.Context, ins
 		name   string
 	}{
 		{&rbacv1.RoleBinding{}, name}, {&rbacv1.Role{}, name}, {&nemov1.NemoGuardrails{}, name},
-		{&corev1.ConfigMap{}, name + "-serving-ca"},
 	} {
 		if err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: item.name}, item.object); err != nil {
 			if apierrors.IsNotFound(err) || (meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err)) {
@@ -430,11 +443,35 @@ func (r *EvalHubReconciler) cleanupGenerationGuardrails(ctx context.Context, ins
 			}
 		}
 	}
+	// The serving-CA ConfigMap is created before any tenant CA bundle, so it is a
+	// reliable marker that pruning may still be required. Delete it only after a
+	// successful prune; if the prune fails, retaining the marker makes the cleanup
+	// retryable and keeps the EvalHub finalizer in place until the bundles are gone.
+	source := &corev1.ConfigMap{}
+	sourceOwned := false
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name + "-serving-ca"}, source); err != nil {
+		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+			return err
+		}
+	} else if utils.IsOwnedBy(source, instance) {
+		sourceOwned = true
+		provisioned = true
+	}
 	if !provisioned {
 		// No operand, RBAC, or serving CA was ever provisioned, so no tenant CA
 		// bundles can exist. Skipping the cluster-wide ConfigMap list keeps the
 		// disabled path from issuing an uncached list on every reconcile.
 		return nil
 	}
-	return r.pruneGuardrailBundles(ctx, instance, nil)
+	if err := r.pruneGuardrailBundles(ctx, instance, nil); err != nil {
+		// Keep the serving-CA marker so the next reconcile retries the prune.
+		return err
+	}
+	if sourceOwned {
+		uid := source.UID
+		if err := client.IgnoreNotFound(r.Delete(ctx, source, client.Preconditions{UID: &uid})); err != nil {
+			return err
+		}
+	}
+	return nil
 }

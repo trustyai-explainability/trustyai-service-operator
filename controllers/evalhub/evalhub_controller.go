@@ -228,6 +228,14 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if err := r.reconcileTenantNamespaces(ctx, instance); err != nil {
 			log.Error(err, "Failed to reconcile tenant namespaces")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to reconcile tenant namespaces: %v", err), corev1.ConditionFalse)
+			// The tenant namespace set could not be computed. Reconcile the
+			// generation guardrails anyway so stale tenant ingress and RBAC are
+			// revoked before the original tenant-namespace error is reported.
+			guardrails, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
+			if guardrailErr != nil {
+				log.Error(guardrailErr, "Collection generation guardrails could not be configured")
+			}
+			applyGenerationGuardrailsStatus(instance, guardrails, guardrailErr)
 			r.recordErrorStatus(ctx, instance)
 			return err
 		}
@@ -246,16 +254,11 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 	var evalHubConfigData map[string]string
 	err = tracing.WithPhase(ctx, spanReconcileConfigMap, func(ctx context.Context) error {
 		guardrails, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
-		switch {
-		case guardrailErr != nil:
+		if guardrailErr != nil {
 			log.Error(guardrailErr, "Collection generation guardrails could not be configured")
-			instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigurationInvalid", guardrailErr.Error(), corev1.ConditionFalse)
 			guardrails = nil
-		case guardrails != nil:
-			instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigured", "Collection generation guardrail settings are ready", corev1.ConditionTrue)
-		default:
-			instance.SetStatus("GenerationGuardrailsReady", "GuardrailsUnavailable", "Required collection generation guardrail wiring is unavailable", corev1.ConditionFalse)
 		}
+		applyGenerationGuardrailsStatus(instance, guardrails, guardrailErr)
 		var generateErr error
 		evalHubConfigData, generateErr = r.generateConfigDataWithGuardrails(ctx, instance, guardrails)
 		if generateErr != nil {

@@ -173,11 +173,10 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
 				return ctrl.Result{}, updateErr
 			}
-			// enforce exposeRoute: false, so a rejected checks-only placement cannot leave the server published.
-			if nemoGuardrails.Spec.ExposeRoute != nil && !*nemoGuardrails.Spec.ExposeRoute {
-				if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails)); err != nil {
-					return ctrl.Result{}, err
-				}
+			// enforce internal-only exposure: a rejected checks-only placement must
+			// not leave the server published, regardless of spec.exposeRoute.
+			if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails)); err != nil {
+				return ctrl.Result{}, err
 			}
 			return ctrl.Result{}, nil
 		}
@@ -192,6 +191,18 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
 				return ctrl.Result{}, updateErr
 			}
+		}
+	} else if cond := utils.GetStatusCondition(nemoGuardrails.Status.Conditions, "GenerationChecksReady"); cond != nil && cond.Reason == invalidGenerationChecksReason {
+		// The resource no longer requests checks-only generation guardrails, so a
+		// rejection left by an earlier placement must not linger in the status.
+		if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
+			utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", generationChecksNotApplicableReason, "generation checks-only guardrails are not enabled", corev1.ConditionTrue)
+			if saved.Status.Phase == utils.PhaseError {
+				saved.Status.Phase = utils.PhaseProgressing
+			}
+		}); updateErr != nil {
+			utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
+			return ctrl.Result{}, updateErr
 		}
 	}
 
