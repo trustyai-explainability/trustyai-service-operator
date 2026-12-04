@@ -159,8 +159,40 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, updateErr
 		}
 	}
-	if generationChecksOnly(nemoGuardrails) && (!utils.RequiresAuth(nemoGuardrails) || nemoRouteExposureEnabled(nemoGuardrails) || nemoGuardrails.Spec.AIGatewayMode) {
-		return ctrl.Result{}, fmt.Errorf("EvalHub generation guardrails require authenticated internal-only placement")
+	// ====== Validate authenticated internal-only placement for generation checks =====================================
+	if generationChecksOnly(nemoGuardrails) {
+		if !utils.RequiresAuth(nemoGuardrails) || nemoRouteExposureEnabled(nemoGuardrails) || nemoGuardrails.Spec.AIGatewayMode {
+			placementErr := fmt.Errorf("EvalHub generation guardrails require authenticated internal-only placement")
+			msg := placementErr.Error()
+			logger.Error(placementErr, "Invalid generation checks-only placement", "name", nemoGuardrails.Name, "namespace", nemoGuardrails.Namespace)
+			if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
+				utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", invalidGenerationChecksReason, msg, corev1.ConditionFalse)
+				utils.SetCompleteCondition(&saved.Status.Conditions, corev1.ConditionFalse, utils.ReconcileFailed, msg)
+				saved.Status.Phase = utils.PhaseError
+			}); updateErr != nil {
+				utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
+				return ctrl.Result{}, updateErr
+			}
+			// enforce exposeRoute: false, so a rejected checks-only placement cannot leave the server published.
+			if nemoGuardrails.Spec.ExposeRoute != nil && !*nemoGuardrails.Spec.ExposeRoute {
+				if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails)); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			return ctrl.Result{}, nil
+		}
+		// Clear a previous rejection so a corrected configuration continues through normal readiness reconciliation.
+		if cond := utils.GetStatusCondition(nemoGuardrails.Status.Conditions, "GenerationChecksReady"); cond == nil || cond.Status != corev1.ConditionTrue || cond.Reason != validGenerationChecksReason {
+			if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
+				utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", validGenerationChecksReason, "generation checks-only placement is valid", corev1.ConditionTrue)
+				if saved.Status.Phase == utils.PhaseError {
+					saved.Status.Phase = utils.PhaseProgressing
+				}
+			}); updateErr != nil {
+				utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
+				return ctrl.Result{}, updateErr
+			}
+		}
 	}
 
 	// ====== Ensure that old CRs without ExposeRoute are set to ExposeRoute = true ====================================
