@@ -2,7 +2,6 @@ package trustyaimodule
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 
 	common "github.com/opendatahub-io/odh-platform-utilities/api/common"
@@ -12,6 +11,7 @@ import (
 	platformv1alpha1 "github.com/trustyai-explainability/trustyai-operator-module/pkg/apis/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -111,9 +111,8 @@ func reportServingAPI(
 	)
 }
 
-// checkPrometheus verifies that at least one Prometheus instance exists in
-// the cluster. This is required because TrustyAI relies on Prometheus for
-// metrics collection.
+// checkPrometheus gates deployment on the presence of a Prometheus instance.
+// The same list supplies the informational workload availability condition.
 func checkPrometheus(ctx context.Context, rr *action.ReconciliationRequest) (precondition.CheckResult, error) {
 	gvk := schema.GroupVersionKind{
 		Group:   "monitoring.coreos.com",
@@ -125,32 +124,92 @@ func checkPrometheus(ctx context.Context, rr *action.ReconciliationRequest) (pre
 	list.SetGroupVersionKind(gvk)
 
 	if err := rr.Client.List(ctx, list); err != nil {
-		if errors.IsNotFound(err) || isNoMatchError(err) {
-			return precondition.CheckResult{
-				Pass:    false,
-				Message: "Monitoring is not installed (Prometheus CRD not found)",
-			}, nil
+		if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			const message = "Monitoring is not installed (Prometheus CRD not found)"
+			setPrometheusAvailability(rr.Instance, metav1.ConditionFalse, "NotInstalled", message)
+			return precondition.CheckResult{Message: message}, nil
 		}
-		return precondition.CheckResult{}, fmt.Errorf("failed to list Prometheus: %w", err)
+		readErr := fmt.Errorf("failed to list Prometheus: %w", err)
+		setPrometheusAvailability(rr.Instance, metav1.ConditionUnknown, "ReadFailed", readErr.Error())
+		return precondition.CheckResult{}, readErr
 	}
 
 	if len(list.Items) == 0 {
-		return precondition.CheckResult{
-			Pass:    false,
-			Message: "Prometheus CRD found but no Prometheus instance exists",
-		}, nil
+		const message = "Prometheus CRD found but no Prometheus instance exists"
+		setPrometheusAvailability(rr.Instance, metav1.ConditionFalse, "NoInstances", message)
+		return precondition.CheckResult{Message: message}, nil
 	}
 
+	reportPrometheusInstances(rr.Instance, list.Items)
 	return precondition.CheckResult{Pass: true}, nil
 }
 
-func isNoMatchError(err error) bool {
-	if err == nil {
-		return false
+func reportPrometheusInstances(module common.PlatformObject, instances []unstructured.Unstructured) {
+	var exampleName, exampleReason string
+	for i := range instances {
+		instance := &instances[i]
+		reason := prometheusUnavailableReason(instance)
+		if reason == "" {
+			setPrometheusAvailability(module, metav1.ConditionTrue, "Available",
+				"At least one unpaused Prometheus instance reports availability")
+			return
+		}
+		name := client.ObjectKeyFromObject(instance).String()
+		if exampleName == "" || name < exampleName {
+			exampleName, exampleReason = name, reason
+		}
 	}
-	var noKindMatchErr *meta.NoKindMatchError
-	if stderrors.As(err, &noKindMatchErr) {
-		return true
+	setPrometheusAvailability(module, metav1.ConditionFalse, "InstanceNotRunning",
+		fmt.Sprintf("No unpaused Prometheus instance reports availability (%d checked). %s — %s",
+			len(instances), exampleName, exampleReason))
+}
+
+// prometheusUnavailableReason returns an empty string when the instance reports availability.
+func prometheusUnavailableReason(instance *unstructured.Unstructured) string {
+	paused, _, _ := unstructured.NestedBool(instance.Object, "spec", "paused")
+	reportedPaused, _, _ := unstructured.NestedBool(instance.Object, "status", "paused")
+	if paused || reportedPaused {
+		return "reconciliation is paused"
 	}
-	return errors.IsNotFound(err)
+
+	replicas, found, _ := unstructured.NestedInt64(instance.Object, "status", "availableReplicas")
+	if found {
+		if replicas > 0 {
+			return ""
+		}
+		return "zero available replicas reported"
+	}
+
+	statusConditions, _, _ := unstructured.NestedSlice(instance.Object, "status", "conditions")
+	for _, entry := range statusConditions {
+		condition, ok := entry.(map[string]interface{})
+		if !ok || condition["type"] != "Available" {
+			continue
+		}
+		generation, _, _ := unstructured.NestedInt64(condition, "observedGeneration")
+		if generation > 0 && generation != instance.GetGeneration() {
+			return "availability condition is stale"
+		}
+		if condition["status"] == string(metav1.ConditionTrue) {
+			return ""
+		}
+		return "Available condition reports no full availability"
+	}
+
+	return "no availability status reported"
+}
+
+func setPrometheusAvailability(module common.PlatformObject, status metav1.ConditionStatus, reason, message string) {
+	if module == nil {
+		return
+	}
+	// Write the observation directly to avoid recomputing Ready.
+	conditions.SetStatusCondition(module, common.Condition{
+		Type:               ConditionTypePrometheusAvailable,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		Severity:           common.ConditionSeverityInfo,
+		ObservedGeneration: module.GetGeneration(),
+	})
 }
