@@ -227,16 +227,23 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	if err != nil {
 		return nil, errors.Join(err, r.cleanupGenerationGuardrails(ctx, instance))
 	}
-	namespaces, err := r.generationGuardrailNamespaces(ctx, instance)
-	if err != nil {
-		return nil, err
-	}
-	peers, err := generationGuardrailIngress(instance, namespaces)
-	if err != nil {
-		return nil, err
-	}
 	name := generationGuardrailName(instance)
 	policyRevision := generationGuardrailPolicyRevision(policyCM)
+	namespaces, namespacesErr := r.generationGuardrailNamespaces(ctx, instance)
+	var peers []nemov1.NemoIngressPeer
+	var ingressErr error
+	if namespacesErr == nil {
+		peers, ingressErr = generationGuardrailIngress(instance, namespaces)
+	}
+	// If the namespace set cannot be computed or exceeds the operand capacity,
+	// fall back to the instance namespace so stale tenant ingress and RBAC are
+	// revoked before the failure is reported. The reconcile still returns the
+	// error so the EvalHub reports the generation guardrails as unavailable.
+	assemblyErr := errors.Join(namespacesErr, ingressErr)
+	if assemblyErr != nil {
+		namespaces = []string{instance.Namespace}
+		peers, _ = generationGuardrailIngress(instance, namespaces)
+	}
 	operand := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name}}
 	change, err := controllerutil.CreateOrPatch(ctx, r.Client, operand, func() error {
 		if err := r.ownGuardrailResource(instance, operand); err != nil {
@@ -259,6 +266,9 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	}
 	if err := r.reconcileGenerationGuardrailAccess(ctx, instance, name, namespaces); err != nil {
 		return nil, err
+	}
+	if assemblyErr != nil {
+		return nil, assemblyErr
 	}
 	source := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name + "-serving-ca"}}
 	if _, err := controllerutil.CreateOrPatch(ctx, r.Client, source, func() error {
@@ -398,6 +408,7 @@ func (r *EvalHubReconciler) cleanupGenerationGuardrails(ctx context.Context, ins
 	name := generationGuardrailName(instance)
 	// Revoke access before deleting the operand. No other instance's resources
 	// can be deleted if a same-named object was recreated concurrently.
+	provisioned := false
 	for _, item := range []struct {
 		object client.Object
 		name   string
@@ -412,11 +423,18 @@ func (r *EvalHubReconciler) cleanupGenerationGuardrails(ctx context.Context, ins
 			return err
 		}
 		if utils.IsOwnedBy(item.object, instance) {
+			provisioned = true
 			uid := item.object.GetUID()
 			if err := client.IgnoreNotFound(r.Delete(ctx, item.object, client.Preconditions{UID: &uid})); err != nil {
 				return err
 			}
 		}
+	}
+	if !provisioned {
+		// No operand, RBAC, or serving CA was ever provisioned, so no tenant CA
+		// bundles can exist. Skipping the cluster-wide ConfigMap list keeps the
+		// disabled path from issuing an uncached list on every reconcile.
+		return nil
 	}
 	return r.pruneGuardrailBundles(ctx, instance, nil)
 }

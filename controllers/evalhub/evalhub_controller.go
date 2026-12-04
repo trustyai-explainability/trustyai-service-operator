@@ -7,6 +7,7 @@ import (
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	evalhubv1 "github.com/trustyai-explainability/trustyai-service-operator/api/evalhub/v1"
+	nemov1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/pkg/tracing"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -435,6 +436,20 @@ func (r *EvalHubReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespaceToEvalHubs), builder.OnlyMetadata, builder.WithPredicates(tenantLabelPredicate())).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapTenantConfigMapToEvalHub), builder.WithPredicates(tenantConfigMapPredicate()))
+
+	if r.isNemoGuardrailsSupported() {
+		// A managed generation-guardrail operand (and its Deployment and
+		// serving-CA ConfigMap) lives in the operator namespace, which may differ
+		// from the EvalHub namespace. Watching them re-evaluates guardrail
+		// readiness as soon as the operand becomes ready, the injected CA bundle
+		// changes, or the workload degrades, instead of waiting for the periodic
+		// requeue. The watches are added only when the CRD is served because the
+		// EvalHub-only build does not install it.
+		b = b.
+			Watches(&nemov1.NemoGuardrails{}, handler.EnqueueRequestsFromMapFunc(r.mapGuardrailOwnedToEvalHub), builder.WithPredicates(guardrailOperandPredicate())).
+			Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mapGuardrailDeploymentToEvalHub), builder.WithPredicates(guardrailDeploymentPredicate())).
+			Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapGuardrailOwnedToEvalHub), builder.OnlyMetadata, builder.WithPredicates(guardrailConfigMapPredicate()))
+	}
 
 	if r.isServiceMonitorSupported() {
 		b = b.Owns(&monitoringv1.ServiceMonitor{}, builder.OnlyMetadata)

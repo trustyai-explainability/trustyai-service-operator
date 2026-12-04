@@ -1,0 +1,103 @@
+package evalhub
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	evalhubv1 "github.com/trustyai-explainability/trustyai-service-operator/api/evalhub/v1"
+	nemov1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
+	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+func TestMapGuardrailOwnedToEvalHub(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, evalhubv1.AddToScheme(scheme))
+	require.NoError(t, nemov1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	r := &EvalHubReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance).Build()}
+	ctx := t.Context()
+
+	want := []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: "hub-ns", Name: "hub"}}}
+
+	// Cross-namespace ownership is recorded as owner annotations and a UID label.
+	crossNamespace := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{
+		Name:        "evalhub-checks",
+		Namespace:   "operator-ns",
+		Labels:      map[string]string{utils.OwnerUIDLabel: "hub-uid"},
+		Annotations: map[string]string{utils.OwnerNameAnnotation: "hub", utils.OwnerNamespaceAnnotation: "hub-ns"},
+	}}
+	require.Equal(t, want, r.mapGuardrailOwnedToEvalHub(ctx, crossNamespace))
+
+	// Same-namespace ownership uses the controller reference.
+	sameNamespace := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{
+		Name:      "evalhub-checks",
+		Namespace: "hub-ns",
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: evalhubv1.GroupVersion.String(), Kind: evalhubv1.KindName, Name: "hub", UID: "hub-uid",
+		}},
+	}}
+	require.Equal(t, want, r.mapGuardrailOwnedToEvalHub(ctx, sameNamespace))
+
+	// A copied label without a matching UID does not enqueue somebody else's resource.
+	mismatch := crossNamespace.DeepCopy()
+	mismatch.Labels[utils.OwnerUIDLabel] = "other-uid"
+	require.Empty(t, r.mapGuardrailOwnedToEvalHub(ctx, mismatch))
+
+	// An owner that no longer exists is ignored.
+	unknown := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name:        "evalhub-checks-serving-ca",
+		Namespace:   "operator-ns",
+		Labels:      map[string]string{utils.OwnerUIDLabel: "hub-uid"},
+		Annotations: map[string]string{utils.OwnerNameAnnotation: "missing", utils.OwnerNamespaceAnnotation: "hub-ns"},
+	}}
+	require.Empty(t, r.mapGuardrailOwnedToEvalHub(ctx, unknown))
+
+	// An unrelated object is ignored.
+	require.Empty(t, r.mapGuardrailOwnedToEvalHub(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "hub-ns"}}))
+}
+
+func TestMapGuardrailDeploymentToEvalHub(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	require.NoError(t, evalhubv1.AddToScheme(scheme))
+	require.NoError(t, nemov1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	operand := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{
+		Name:        "evalhub-checks",
+		Namespace:   "operator-ns",
+		UID:         "operand-uid",
+		Labels:      map[string]string{utils.OwnerUIDLabel: "hub-uid"},
+		Annotations: map[string]string{utils.OwnerNameAnnotation: "hub", utils.OwnerNamespaceAnnotation: "hub-ns"},
+	}}
+	r := &EvalHubReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance, operand).Build()}
+	ctx := t.Context()
+
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name:            "evalhub-checks",
+		Namespace:       "operator-ns",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(operand, nemov1.GroupVersion.WithKind("NemoGuardrails"))},
+	}}
+	want := []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: "hub-ns", Name: "hub"}}}
+	require.Equal(t, want, r.mapGuardrailDeploymentToEvalHub(ctx, deployment))
+
+	// A Deployment that is not controlled by an operand is ignored.
+	other := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "evalhub", Namespace: "hub-ns"}}
+	require.Empty(t, r.mapGuardrailDeploymentToEvalHub(ctx, other))
+
+	// A forged owner UID is ignored.
+	forged := deployment.DeepCopy()
+	forged.OwnerReferences[0].UID = "not-the-operand"
+	require.Empty(t, r.mapGuardrailDeploymentToEvalHub(ctx, forged))
+}

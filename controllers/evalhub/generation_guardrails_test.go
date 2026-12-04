@@ -1,9 +1,11 @@
 package evalhub
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -333,3 +335,76 @@ var _ = Describe("EvalHub generation guardrail operand", func() {
 		Expect(reconciled.ResourceVersion).To(Equal(operand.ResourceVersion))
 	})
 })
+
+// namespaceListErrorClient injects a namespace-list failure so the reconcile
+// exercises the fallback that must revoke stale tenant access.
+type namespaceListErrorClient struct {
+	client.Client
+}
+
+func (c namespaceListErrorClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.NamespaceList); ok {
+		return errors.New("simulated namespace list failure")
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestReconcileGenerationGuardrailsRevokesTenantAccessWhenNamespacesFail(t *testing.T) {
+	ctx := t.Context()
+	image := "quay.io/example/nemo@sha256:" + strings.Repeat("c", 64)
+	t.Setenv(images.RelatedImageNemoGuardrailsServer, image)
+	t.Setenv(guardrailPolicyEnv, "test-policy")
+	t.Setenv(guardrailModeEnv, "")
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, evalhubv1.AddToScheme, nemov1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	policy := testGuardrailPolicy(t, image)
+	name := generationGuardrailName(instance)
+	ownerLabels := map[string]string{utils.OwnerUIDLabel: "hub-uid"}
+	ownerAnnotations := map[string]string{utils.OwnerNameAnnotation: "hub", utils.OwnerNamespaceAnnotation: "hub-ns"}
+	// Stale access and ingress from an earlier reconcile that still included a tenant.
+	staleBinding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: guardrailTestNamespace, Name: name, Labels: ownerLabels, Annotations: ownerAnnotations},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: generateJobsServiceAccountName(instance), Namespace: "tenant"}},
+	}
+	staleOperand := &nemov1.NemoGuardrails{
+		ObjectMeta: metav1.ObjectMeta{Namespace: guardrailTestNamespace, Name: name, Labels: ownerLabels, Annotations: ownerAnnotations},
+		Spec: nemov1.NemoGuardrailsSpec{NetworkPolicy: &nemov1.NemoNetworkPolicy{AdditionalIngress: []nemov1.NemoIngressPeer{{
+			NamespaceSelector: nemov1.NemoLabelSelector{MatchExpressions: []nemov1.NemoLabelSelectorRequirement{{
+				Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: []string{"tenant"},
+			}}},
+		}}}},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance, policy, staleBinding, staleOperand).Build()
+	r := &EvalHubReconciler{Client: namespaceListErrorClient{base}, Scheme: scheme, Namespace: guardrailTestNamespace}
+
+	config, err := r.reconcileGenerationGuardrails(ctx, instance)
+	if err == nil || !strings.Contains(err.Error(), "simulated namespace list failure") {
+		t.Fatalf("expected the namespace failure to be reported, got %v", err)
+	}
+	if config != nil {
+		t.Fatalf("guardrails must stay disabled on namespace failure: %+v", config)
+	}
+
+	binding := &rbacv1.RoleBinding{}
+	if err := base.Get(ctx, client.ObjectKey{Namespace: guardrailTestNamespace, Name: name}, binding); err != nil {
+		t.Fatal(err)
+	}
+	if len(binding.Subjects) != 1 || binding.Subjects[0].Namespace != instance.Namespace {
+		t.Fatalf("tenant access was not revoked: %+v", binding.Subjects)
+	}
+
+	operand := &nemov1.NemoGuardrails{}
+	if err := base.Get(ctx, client.ObjectKey{Namespace: guardrailTestNamespace, Name: name}, operand); err != nil {
+		t.Fatal(err)
+	}
+	ingress := operand.Spec.NetworkPolicy.AdditionalIngress
+	if len(ingress) != 1 || len(ingress[0].NamespaceSelector.MatchExpressions) != 1 ||
+		!slices.Equal(ingress[0].NamespaceSelector.MatchExpressions[0].Values, []string{instance.Namespace}) {
+		t.Fatalf("tenant ingress was not revoked: %+v", ingress)
+	}
+}

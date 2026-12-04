@@ -49,7 +49,7 @@ func validateGenerationEnv(overrides []corev1.EnvVar) error {
 		// mergeEnvVars uses the last CR override for a duplicate name.
 		env[variable.Name] = variable
 	}
-	for _, name := range []string{guardrailModeEnv, guardrailPolicyEnv, devDeploymentEnv, "CONFIG_PATH", "EVALHUB_INSTANCE_NAME"} {
+	for _, name := range []string{guardrailModeEnv, guardrailPolicyEnv, devDeploymentEnv} {
 		if _, present := env[name]; present {
 			return fmt.Errorf("spec.env: %s is managed by the operator", name)
 		}
