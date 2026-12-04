@@ -200,6 +200,9 @@ func (r *EvalHubReconciler) buildDeploymentSpecWithConfigData(ctx context.Contex
 	// API_HOST and PORT are fixed for the loopback HTTP listener; TLS is terminated by kube-rbac-proxy only.
 	// METRICS_PORT and METRICS_HOST are fixed for the dedicated Prometheus metrics server.
 	// EVALHUB_HARDWARE_PROFILES_NAMESPACE is fixed to the applications namespace (r.Namespace).
+	if mode, err := guardrailDeploymentMode(); err == nil && mode == guardrailDevBypass {
+		defaultEnvVars = append(defaultEnvVars, corev1.EnvVar{Name: devDeploymentEnv, Value: "true"})
+	}
 	defaultEnvVars = append(defaultEnvVars, managedHTTPEnv("TLS_CERT_FILE", "TLS_KEY_FILE")...)
 	env := mergeEnvVars(defaultEnvVars, instance.Spec.Env, "EVAL_HUB_CONFIG_DIR", "API_HOST", "PORT", "TLS_CERT_FILE", "TLS_KEY_FILE", "METRICS_PORT", "METRICS_HOST", "EVALHUB_HARDWARE_PROFILES_NAMESPACE")
 

@@ -3,6 +3,7 @@ package nemo_guardrails
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	nemoguardrailsv1alpha1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
@@ -18,6 +19,11 @@ import (
 )
 
 const (
+	// GenerationChecksAnnotation selects the internal checks-only proxy and ingress profile.
+	GenerationChecksAnnotation = "trustyai.opendatahub.io/evalhub-generation-guardrails"
+	// GenerationChecksPolicyAnnotation binds the rollout to the source policy revision.
+	GenerationChecksPolicyAnnotation = "trustyai.opendatahub.io/evalhub-generation-guardrails-policy"
+
 	nemoNetworkPolicyNamespaceGroupLabel = "network.openshift.io/policy-group"
 	nemoNetworkPolicyIngressGroup        = "ingress"
 	nemoNetworkPolicyComponent           = "nemo-guardrails"
@@ -55,6 +61,15 @@ const (
 	nemoNetworkPolicyFailedReason     = "NetworkPolicyReconcileFailed"
 	nemoNetworkPolicyReconciledReason = "NetworkPolicyReady"
 )
+
+// GenerationChecksEndpoint is both the EvalHub TLS origin and the bound token audience.
+func GenerationChecksEndpoint(service, namespace string) string {
+	return fmt.Sprintf("https://%s.%s.svc", service, namespace)
+}
+
+func generationChecksOnly(instance *nemoguardrailsv1alpha1.NemoGuardrails) bool {
+	return instance.Annotations[GenerationChecksAnnotation] == "true"
+}
 
 func nemoNetworkPolicyIdentity(instance *nemoguardrailsv1alpha1.NemoGuardrails) (utils.NetworkPolicyIdentity, error) {
 	if instance == nil || instance.Name == "" || instance.Namespace == "" || instance.UID == "" {
@@ -162,6 +177,11 @@ func nemoAdditionalIngressPorts(
 	index int,
 ) ([]networkingv1.NetworkPolicyPort, error) {
 	ports := []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(nemoIngressListenerPort(instance))}
+	if generationChecksOnly(instance) && slices.ContainsFunc(peer.Listeners, func(listener nemoguardrailsv1alpha1.NemoListener) bool {
+		return listener != nemoguardrailsv1alpha1.NemoListenerPublic
+	}) {
+		return nil, fmt.Errorf("networkPolicy.additionalIngress[%d] may only use the public checks listener for generation guardrails", index)
+	}
 	if !peer.WantsAdminListener() {
 		return ports, nil
 	}
@@ -228,56 +248,58 @@ func buildNemoGuardrailsNetworkPolicy(instance *nemoguardrailsv1alpha1.NemoGuard
 
 	var ingress []networkingv1.NetworkPolicyIngressRule
 	var namespaceOnlyPeers []utils.NetworkPolicyNamespaceOnlyPeerIntent
-	if profile == nemoIngressProfileCompatibility {
-		// The workload shares its namespace with its callers: the custom resource
-		// cannot enumerate them, so the placement-scoped compatibility rule keeps
-		// the Service surface reachable from that namespace and nothing wider.
-		workloadNamespaceSelector := *nemoNamespaceNameSelector(targetNamespace)
-		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
-			From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: workloadNamespaceSelector.DeepCopy()}},
-			Ports: nemoCompatibilityIngressPorts(instance),
-		})
-		namespaceOnlyPeers = append(namespaceOnlyPeers, utils.NetworkPolicyNamespaceOnlyPeerIntent{
-			NamespaceSelector: workloadNamespaceSelector,
-			Rationale: "The default placement runs the workload in the custom resource namespace, and the callers " +
-				"that reach it there (application Pods, notebooks, in-namespace MaaS clients) are chosen by the " +
-				"user and cannot be enumerated from the custom resource. The peer is the workload's own namespace " +
-				"and grants the listeners the Service publishes.",
-			ResidualRisk: "Any Pod in the workload namespace can reach the Service surface, including the " +
-				"authenticated admin listener when authentication is enabled. Cross-namespace callers are not " +
-				"granted by this rule and require spec.networkPolicy.additionalIngress. Enabling spec.aiGatewayMode " +
-				"moves the workload into the shared AI Gateway namespace and replaces this rule with the restricted " +
-				"peer set. Kubelet probes are node-originated and not constrainable by NetworkPolicy peers.",
-		})
-	}
+	if !generationChecksOnly(instance) {
+		if profile == nemoIngressProfileCompatibility {
+			// The workload shares its namespace with its callers: the custom resource
+			// cannot enumerate them, so the placement-scoped compatibility rule keeps
+			// the Service surface reachable from that namespace and nothing wider.
+			workloadNamespaceSelector := *nemoNamespaceNameSelector(targetNamespace)
+			ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: workloadNamespaceSelector.DeepCopy()}},
+				Ports: nemoCompatibilityIngressPorts(instance),
+			})
+			namespaceOnlyPeers = append(namespaceOnlyPeers, utils.NetworkPolicyNamespaceOnlyPeerIntent{
+				NamespaceSelector: workloadNamespaceSelector,
+				Rationale: "The default placement runs the workload in the custom resource namespace, and the callers " +
+					"that reach it there (application Pods, notebooks, in-namespace MaaS clients) are chosen by the " +
+					"user and cannot be enumerated from the custom resource. The peer is the workload's own namespace " +
+					"and grants the listeners the Service publishes.",
+				ResidualRisk: "Any Pod in the workload namespace can reach the Service surface, including the " +
+					"authenticated admin listener when authentication is enabled. Cross-namespace callers are not " +
+					"granted by this rule and require spec.networkPolicy.additionalIngress. Enabling spec.aiGatewayMode " +
+					"moves the workload into the shared AI Gateway namespace and replaces this rule with the restricted " +
+					"peer set. Kubelet probes are node-originated and not constrainable by NetworkPolicy peers.",
+			})
+		}
 
-	// MaaS payload processing runs next to the gateway and is the component that
-	// posts guardrail checks to this server.
-	ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
-		From: []networkingv1.NetworkPolicyPeer{{
-			NamespaceSelector: nemoNamespaceNameSelector(nemoMaaSCallerNamespace),
-			PodSelector:       payloadProcessingSelector.DeepCopy(),
-		}},
-		Ports: []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(listenerPort)},
-	})
-	if profile == nemoIngressProfileRestricted {
-		// A payload-processing Deployment placed in the shared workload namespace
-		// itself is the same documented caller, scoped by its Pod labels only.
+		// MaaS payload processing runs next to the gateway and is the component that
+		// posts guardrail checks to this server.
 		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
-			From:  []networkingv1.NetworkPolicyPeer{{PodSelector: payloadProcessingSelector.DeepCopy()}},
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: nemoNamespaceNameSelector(nemoMaaSCallerNamespace),
+				PodSelector:       payloadProcessingSelector.DeepCopy(),
+			}},
+			Ports: []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(listenerPort)},
+		})
+		if profile == nemoIngressProfileRestricted {
+			// A payload-processing Deployment placed in the shared workload namespace
+			// itself is the same documented caller, scoped by its Pod labels only.
+			ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+				From:  []networkingv1.NetworkPolicyPeer{{PodSelector: payloadProcessingSelector.DeepCopy()}},
+				Ports: []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(listenerPort)},
+			})
+		}
+		// Istio-managed gateway Pods in the default MaaS gateway namespace.
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: nemoNamespaceNameSelector(nemoMaaSCallerNamespace),
+				PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+					nemoGatewayManagedLabel: nemoGatewayManagedValue,
+				}},
+			}},
 			Ports: []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(listenerPort)},
 		})
 	}
-	// Istio-managed gateway Pods in the default MaaS gateway namespace.
-	ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
-		From: []networkingv1.NetworkPolicyPeer{{
-			NamespaceSelector: nemoNamespaceNameSelector(nemoMaaSCallerNamespace),
-			PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-				nemoGatewayManagedLabel: nemoGatewayManagedValue,
-			}},
-		}},
-		Ports: []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(listenerPort)},
-	})
 	if instance.Spec.NetworkPolicy != nil {
 		for index, peer := range instance.Spec.NetworkPolicy.AdditionalIngress {
 			ports, err := nemoAdditionalIngressPorts(instance, peer, index)

@@ -69,6 +69,7 @@ func TestValidateGenerationEnv(t *testing.T) {
 		{name: "unknown unrelated value cannot hide invalid pair", env: []corev1.EnvVar{literal(iterations, "25"), literal(calls, "20"), reference(janitor)}, want: []string{iterations, calls}},
 		{name: "known bounds can contradict across dynamic standard", env: []corev1.EnvVar{literal(lowDuration, "11m"), reference(duration), literal(highDuration, "10m")}, want: []string{highDuration, lowDuration}},
 		{name: "unrelated env is untouched", env: []corev1.EnvVar{literal("SOME_OTHER_SETTING", "unparseable")}},
+		{name: "operator-set config path and instance name are accepted", env: []corev1.EnvVar{literal("CONFIG_PATH", "/etc/evalhub/config.yaml"), literal("EVALHUB_INSTANCE_NAME", "my-hub")}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

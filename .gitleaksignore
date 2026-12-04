@@ -3,3 +3,10 @@
 # Format: commit:file:rule-id:line or file:rule-id:line
 #
 # For path-based exclusions, use .gitleaks.toml allowlist instead.
+
+# Historical Semgrep remediation examples contain a literal placeholder.
+50bb456302b505a45028908b3d7e22c376c0712d:semgrep.yaml:kubernetes-secret-yaml:515
+cc8fa1b90b6a3f137591868bfabde43a609ceb18:semgrep.yaml:kubernetes-secret-yaml:515
+
+# Historical TLS mount uses a Secret resource name to build the volume name and mount path.
+f7cb3c7ec00372121ab8c4d46a7424634f29d3b4:controllers/gorch/tls.go:generic-api-key:13

@@ -8,7 +8,12 @@
           - --tls-private-key-file=/etc/tls/private/tls.key
           - --upstream-ca-file=/etc/ssl/certs/ca-certificates.crt
           - --proxy-endpoints-port={{ .HealthPort }}
+          {{ if .ChecksAudience }}
+          - --allow-paths=/v1/guardrail/checks
+          - --auth-token-audiences={{ .ChecksAudience }}
+          {{ else }}
           - --allow-paths=/v1/*,/v1/*/*
+          {{ end }}
           - --v=0
         ports:
           - containerPort: {{ .DownstreamPort }}
@@ -152,7 +157,9 @@ spec:
         - containerPort: 8000
       {{ if .UseAuthProxy }}
       - {{- template "kubeRBACProxy" .KubeRbacProxyConfig }}
+      {{ if not .ChecksOnly }}
       - {{- template "kubeRBACProxyAdmin" .KubeRbacProxyAdminConfig }}
+      {{ end }}
       serviceAccountName: {{.ServiceAccountName}}
       {{ end }}
       volumes:

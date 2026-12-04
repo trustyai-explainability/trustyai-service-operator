@@ -115,7 +115,8 @@ type SidecarConfig struct {
 
 // GenerationConfig configures the collection-generation worker in config.yaml.
 type GenerationConfig struct {
-	RunnerImage string `json:"runner_image"`
+	RunnerImage string                      `json:"runner_image"`
+	Guardrails  *generationGuardrailsConfig `json:"guardrails,omitempty"`
 }
 
 // EvalHubConfig represents the eval-hub configuration structure
@@ -189,6 +190,10 @@ func (r *EvalHubReconciler) reconcileConfigMapWithData(ctx context.Context, inst
 
 // generateConfigData generates the configuration data for the ConfigMap
 func (r *EvalHubReconciler) generateConfigData(ctx context.Context, instance *evalhubv1.EvalHub) (map[string]string, error) {
+	return r.generateConfigDataWithGuardrails(ctx, instance, nil)
+}
+
+func (r *EvalHubReconciler) generateConfigDataWithGuardrails(ctx context.Context, instance *evalhubv1.EvalHub, guardrails *generationGuardrailsConfig) (map[string]string, error) {
 	if err := validateGenerationEnv(instance.Spec.Env); err != nil {
 		return nil, err
 	}
@@ -240,7 +245,7 @@ func (r *EvalHubReconciler) generateConfigData(ctx context.Context, instance *ev
 				},
 			},
 		},
-		Generation: GenerationConfig{RunnerImage: evalHubImage},
+		Generation: GenerationConfig{RunnerImage: evalHubImage, Guardrails: guardrails},
 	}
 
 	for _, effort := range generationEfforts {
