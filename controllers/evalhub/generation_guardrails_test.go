@@ -408,3 +408,59 @@ func TestReconcileGenerationGuardrailsRevokesTenantAccessWhenNamespacesFail(t *t
 		t.Fatalf("tenant ingress was not revoked: %+v", ingress)
 	}
 }
+
+// configMapListCounter records cluster-wide ConfigMap list calls so a test can
+// assert the prune step is skipped when nothing was provisioned.
+type configMapListCounter struct {
+	client.Client
+	configMapLists int
+}
+
+func (c *configMapListCounter) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.ConfigMapList); ok {
+		c.configMapLists++
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestCleanupGenerationGuardrailsSkipsPruneWhenNothingProvisioned(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, evalhubv1.AddToScheme, nemov1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance).Build()
+	counter := &configMapListCounter{Client: base}
+	r := &EvalHubReconciler{Client: counter, Scheme: scheme, Namespace: guardrailTestNamespace}
+
+	// Nothing was ever provisioned: cleanup must not issue the cluster-wide list.
+	if err := r.cleanupGenerationGuardrails(ctx, instance); err != nil {
+		t.Fatal(err)
+	}
+	if counter.configMapLists != 0 {
+		t.Fatalf("cleanup issued %d cluster-wide ConfigMap lists without provisioned resources", counter.configMapLists)
+	}
+
+	// Once an owned operand exists, cleanup deletes it and prunes the bundles.
+	operand := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{
+		Namespace: guardrailTestNamespace,
+		Name:      generationGuardrailName(instance),
+		UID:       "operand-uid",
+		Labels:    map[string]string{utils.OwnerUIDLabel: "hub-uid"},
+	}}
+	if err := base.Create(ctx, operand); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cleanupGenerationGuardrails(ctx, instance); err != nil {
+		t.Fatal(err)
+	}
+	if counter.configMapLists != 1 {
+		t.Fatalf("cleanup did not prune after provisioning: %d lists", counter.configMapLists)
+	}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(operand), &nemov1.NemoGuardrails{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("owned operand was not deleted: %v", err)
+	}
+}
