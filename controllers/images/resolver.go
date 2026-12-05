@@ -7,7 +7,6 @@ import (
 
 	"github.com/trustyai-explainability/trustyai-service-operator/pkg/configmap"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Image key constants matching ConfigMap keys
@@ -75,12 +74,9 @@ func GetImageFromConfigMapWithFallback(ctx context.Context, c client.Client, con
 //
 // Returns an error if none of the above sources provide a value.
 func ResolveImage(ctx context.Context, c client.Client, configMapKey, configMapName, namespace string, fallbackValue string) (string, error) {
-	logger := log.FromContext(ctx)
-
 	// Step 1: Check if there's a corresponding RELATED_IMAGE_* env var
 	if envVarName, ok := imageMapping[configMapKey]; ok {
 		if envValue := os.Getenv(envVarName); envValue != "" {
-			logger.Info("resolved image", "key", configMapKey, "source", "env", "var", envVarName, "value", envValue)
 			return envValue, nil
 		}
 	}
@@ -88,13 +84,11 @@ func ResolveImage(ctx context.Context, c client.Client, configMapKey, configMapN
 	// Step 2: Fall back to ConfigMap
 	image, err := getImageFromConfigMapDirect(ctx, c, configMapKey, configMapName, namespace)
 	if err == nil && image != "" {
-		logger.Info("resolved image", "key", configMapKey, "source", "configmap", "name", configMapName, "namespace", namespace, "value", image)
 		return image, nil
 	}
 
 	// Step 3: Use fallback value if provided
 	if fallbackValue != "" {
-		logger.Info("resolved image", "key", configMapKey, "source", "fallback", "value", fallbackValue)
 		return fallbackValue, nil
 	}
 
