@@ -34,7 +34,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - prompt_tokens_per_second
@@ -60,7 +62,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - prompt_tokens_per_second
@@ -84,7 +88,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - prompt_tokens_per_second
@@ -107,7 +113,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - prompt_tokens_per_second
@@ -130,7 +138,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - prompt_tokens_per_second
@@ -155,7 +165,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - mean_ttft_ms
@@ -177,7 +189,9 @@ data:
         domains: [performance]
         tasks: [scalability]
         modalities: [text]
-        evaluation_targets: [model]
+        metadata:
+          schema_version: 1
+          evaluation_targets: [model]
         metrics:
           - requests_per_second
           - prompt_tokens_per_second
