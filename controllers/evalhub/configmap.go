@@ -142,9 +142,11 @@ func evalHubConfigMapName(instance *evalhubv1.EvalHub) string {
 	return name + suffix
 }
 
-// reconcileConfigMap creates or updates the ConfigMap for EvalHub configuration
+// reconcileConfigMap creates or updates the ConfigMap for EvalHub configuration.
+// Guardrail reconciliation is a separate, production-only step, so this helper
+// passes nil explicitly.
 func (r *EvalHubReconciler) reconcileConfigMap(ctx context.Context, instance *evalhubv1.EvalHub) error {
-	configData, err := r.generateConfigData(ctx, instance)
+	configData, err := r.generateConfigData(ctx, instance, nil)
 	if err != nil {
 		return fmt.Errorf("failed to generate config data: %w", err)
 	}
@@ -186,12 +188,11 @@ func (r *EvalHubReconciler) reconcileConfigMapWithData(ctx context.Context, inst
 	}
 }
 
-// generateConfigData generates the configuration data for the ConfigMap
-func (r *EvalHubReconciler) generateConfigData(ctx context.Context, instance *evalhubv1.EvalHub) (map[string]string, error) {
-	return r.generateConfigDataWithGuardrails(ctx, instance, nil)
-}
-
-func (r *EvalHubReconciler) generateConfigDataWithGuardrails(ctx context.Context, instance *evalhubv1.EvalHub, guardrails *generationGuardrailsConfig) (map[string]string, error) {
+// generateConfigData generates the configuration data for the ConfigMap. It
+// requires the reconciled guardrails argument so a caller cannot silently build a
+// config with the generation safety control off: helpers that do not reconcile
+// guardrails pass nil explicitly.
+func (r *EvalHubReconciler) generateConfigData(ctx context.Context, instance *evalhubv1.EvalHub, guardrails *generationGuardrailsConfig) (map[string]string, error) {
 	if err := validateGenerationEnv(instance.Spec.Env); err != nil {
 		return nil, err
 	}

@@ -111,7 +111,7 @@ var _ = Describe("EvalHub Deployment", func() {
 			Expect(deployment.Spec.Template.Annotations[evalHubAuthConfigHashAnnotation]).To(Equal(expectedAuthConfigHash))
 
 			By("checking the evalhub config hash is attached to the pod template")
-			configData, err := reconciler.generateConfigData(ctx, evalHub)
+			configData, err := reconciler.generateConfigData(ctx, evalHub, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(deployment.Spec.Template.Annotations[evalHubConfigHashAnnotation]).To(Equal(evalHubConfigDataHash(configData)))
 		})

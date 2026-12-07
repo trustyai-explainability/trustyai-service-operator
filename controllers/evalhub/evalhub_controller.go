@@ -231,11 +231,10 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			// The tenant namespace set could not be computed. Reconcile the
 			// generation guardrails anyway so stale tenant ingress and RBAC are
 			// revoked before the original tenant-namespace error is reported.
-			guardrails, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
+			_, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
 			if guardrailErr != nil {
 				log.Error(guardrailErr, "Collection generation guardrails could not be configured")
 			}
-			applyGenerationGuardrailsStatus(instance, guardrails, guardrailErr)
 			r.recordErrorStatus(ctx, instance)
 			return err
 		}
@@ -258,9 +257,8 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			log.Error(guardrailErr, "Collection generation guardrails could not be configured")
 			guardrails = nil
 		}
-		applyGenerationGuardrailsStatus(instance, guardrails, guardrailErr)
 		var generateErr error
-		evalHubConfigData, generateErr = r.generateConfigDataWithGuardrails(ctx, instance, guardrails)
+		evalHubConfigData, generateErr = r.generateConfigData(ctx, instance, guardrails)
 		if generateErr != nil {
 			log.Error(generateErr, "Failed to generate ConfigMap data")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to generate ConfigMap data: %v", generateErr), corev1.ConditionFalse)

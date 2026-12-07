@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -23,6 +22,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,6 +47,15 @@ const (
 	// The NeMo CRD bounds the peer list and each selector's values.
 	maxGuardrailIngressPeers      = 32
 	maxGuardrailNamespacesPerPeer = 32
+
+	// GenerationGuardrailsReady reasons. An unset policy name is the normal
+	// default-installation state, so it gets its own reason and is distinct from
+	// a policy that is configured but missing or not yet ready.
+	guardrailsConfiguredReason           = "GuardrailsConfigured"
+	guardrailsNotConfiguredReason        = "GuardrailsNotConfigured"
+	guardrailsPolicyNotFoundReason       = "GuardrailsPolicyNotFound"
+	guardrailsUnavailableReason          = "GuardrailsUnavailable"
+	guardrailsConfigurationInvalidReason = "GuardrailsConfigurationInvalid"
 )
 
 type generationGuardrailsConfig struct {
@@ -194,7 +203,15 @@ func generationGuardrailIngress(instance *evalhubv1.EvalHub, namespaces []string
 
 // reconcileGenerationGuardrails keeps generation disabled until its operator-owned
 // policy, service, and CA are ready. Existing evaluation workloads can continue.
-func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, instance *evalhubv1.EvalHub) (*generationGuardrailsConfig, error) {
+// It records the GenerationGuardrailsReady condition for every outcome so an
+// unconfigured install is distinguishable from a broken or pending one.
+func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, instance *evalhubv1.EvalHub) (config *generationGuardrailsConfig, err error) {
+	reason := guardrailsUnavailableReason
+	message := "Collection generation guardrails are configured but not ready; new generation requests are unavailable"
+	defer func() {
+		applyGenerationGuardrailsStatus(instance, config, err, reason, message)
+	}()
+
 	mode, err := guardrailDeploymentMode()
 	if err != nil {
 		return nil, err
@@ -207,14 +224,27 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 		if mode == guardrailDevBypass {
 			return &generationGuardrailsConfig{Mode: mode}, nil
 		}
+		reason = guardrailsNotConfiguredReason
+		message = "No collection generation guardrail policy is configured; new generation requests are unavailable"
 		return nil, nil
 	}
 	if len(validation.IsDNS1123Subdomain(policyName)) != 0 || r.Namespace == "" {
 		return nil, fmt.Errorf("invalid operator guardrail policy reference")
 	}
+	if !r.isNemoGuardrailsSupported() {
+		// The NemoGuardrails CRD is not served by this build (an EvalHub-only
+		// installation). Revoke anything left by an earlier installation and
+		// report the guardrails as unavailable instead of failing every reconcile
+		// on a no-match operand error.
+		reason = guardrailsUnavailableReason
+		message = "The NemoGuardrails API is not installed; collection generation guardrails are unavailable"
+		return nil, r.cleanupGenerationGuardrails(ctx, instance)
+	}
 	policyCM := &corev1.ConfigMap{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: policyName}, policyCM); err != nil {
 		if apierrors.IsNotFound(err) {
+			reason = guardrailsPolicyNotFoundReason
+			message = fmt.Sprintf("Configured collection generation guardrail policy %q was not found; new generation requests are unavailable", policyName)
 			return nil, r.cleanupGenerationGuardrails(ctx, instance)
 		}
 		return nil, err
@@ -244,21 +274,33 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 		namespaces = []string{instance.Namespace}
 		peers, _ = generationGuardrailIngress(instance, namespaces)
 	}
+	desired := nemov1.NemoGuardrailsSpec{
+		// Match the CRD's defaults so an unchanged operand needs no patch.
+		Replicas:      ptr.To[int32](1),
+		ExposeRoute:   ptr.To(false),
+		NemoConfigs:   []nemov1.NemoConfig{{Name: "evalhub-generation", ConfigMaps: []string{policyName}, Default: true}},
+		NetworkPolicy: &nemov1.NemoNetworkPolicy{AdditionalIngress: peers},
+	}
 	operand := &nemov1.NemoGuardrails{ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: name}}
-	change, err := controllerutil.CreateOrPatch(ctx, r.Client, operand, func() error {
+	publicationChanged := true
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, operand, func() error {
 		if err := r.ownGuardrailResource(instance, operand); err != nil {
 			return err
+		}
+		// A tenant namespace add/remove only updates the ingress peers, which do
+		// not change the published endpoint, CA, or policy. Withdrawing the
+		// guardrail config for that would roll the EvalHub API twice per tenant
+		// change, so only a change elsewhere (or creation) counts.
+		if operand.ResourceVersion != "" {
+			publicationChanged = !guardrailOperandPublicationConverged(operand, desired, policyRevision)
+		}
+		if operand.Annotations == nil {
+			operand.Annotations = map[string]string{}
 		}
 		operand.Annotations[constants.AuthAnnotationKey] = "true"
 		operand.Annotations[nemo.GenerationChecksAnnotation] = "true"
 		operand.Annotations[nemo.GenerationChecksPolicyAnnotation] = policyRevision
-		// Match the CRD's defaults so an unchanged operand needs no patch.
-		operand.Spec = nemov1.NemoGuardrailsSpec{
-			Replicas:      ptr.To[int32](1),
-			ExposeRoute:   ptr.To(false),
-			NemoConfigs:   []nemov1.NemoConfig{{Name: "evalhub-generation", ConfigMaps: []string{policyName}, Default: true}},
-			NetworkPolicy: &nemov1.NemoNetworkPolicy{AdditionalIngress: peers},
-		}
+		operand.Spec = desired
 		return nil
 	})
 	if err != nil {
@@ -281,7 +323,7 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 		return nil, err
 	}
 	bundle := source.Data[servingCAKey]
-	if change != controllerutil.OperationResultNone || operand.Status.Phase != utils.PhaseReady || !x509.NewCertPool().AppendCertsFromPEM([]byte(bundle)) {
+	if publicationChanged || operand.Status.Phase != utils.PhaseReady || !x509.NewCertPool().AppendCertsFromPEM([]byte(bundle)) {
 		return nil, nil
 	}
 	ready, err := r.generationGuardrailWorkloadReady(ctx, operand, policyRevision, image)
@@ -306,17 +348,35 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	}, r.pruneGuardrailBundles(ctx, instance, namespaces)
 }
 
+// guardrailOperandPublicationConverged reports whether the operand already
+// matches every publication-relevant field. The tenant ingress peers are
+// excluded because they only authorize namespaces and do not change the
+// published endpoint, CA, or policy.
+func guardrailOperandPublicationConverged(existing *nemov1.NemoGuardrails, desired nemov1.NemoGuardrailsSpec, policyRevision string) bool {
+	annotations := existing.Annotations
+	if annotations[constants.AuthAnnotationKey] != "true" ||
+		annotations[nemo.GenerationChecksAnnotation] != "true" ||
+		annotations[nemo.GenerationChecksPolicyAnnotation] != policyRevision {
+		return false
+	}
+	existingSpec := existing.Spec.DeepCopy()
+	desiredSpec := desired.DeepCopy()
+	existingSpec.NetworkPolicy = nil
+	desiredSpec.NetworkPolicy = nil
+	return apiequality.Semantic.DeepEqual(*existingSpec, *desiredSpec)
+}
+
 // applyGenerationGuardrailsStatus records the collection-generation guardrail
-// state on the instance, using the same conditions everywhere the reconcile
-// evaluates it.
-func applyGenerationGuardrailsStatus(instance *evalhubv1.EvalHub, guardrails *generationGuardrailsConfig, guardrailErr error) {
+// state on the instance. reason and message select the False reason reported
+// when the guardrails are not published.
+func applyGenerationGuardrailsStatus(instance *evalhubv1.EvalHub, guardrails *generationGuardrailsConfig, guardrailErr error, reason, message string) {
 	switch {
 	case guardrailErr != nil:
-		instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigurationInvalid", guardrailErr.Error(), corev1.ConditionFalse)
+		instance.SetStatus("GenerationGuardrailsReady", guardrailsConfigurationInvalidReason, guardrailErr.Error(), corev1.ConditionFalse)
 	case guardrails != nil:
-		instance.SetStatus("GenerationGuardrailsReady", "GuardrailsConfigured", "Collection generation guardrail settings are ready", corev1.ConditionTrue)
+		instance.SetStatus("GenerationGuardrailsReady", guardrailsConfiguredReason, "Collection generation guardrail settings are ready", corev1.ConditionTrue)
 	default:
-		instance.SetStatus("GenerationGuardrailsReady", "GuardrailsUnavailable", "Required collection generation guardrail wiring is unavailable", corev1.ConditionFalse)
+		instance.SetStatus("GenerationGuardrailsReady", reason, message, corev1.ConditionFalse)
 	}
 }
 
@@ -344,14 +404,10 @@ func (r *EvalHubReconciler) generationGuardrailWorkloadReady(ctx context.Context
 	if err := r.Get(ctx, key, service); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if !utils.IsOwnedBy(service, operand) || service.Spec.Type != corev1.ServiceTypeClusterIP ||
-		len(service.Spec.ExternalIPs) != 0 || len(service.Spec.Ports) != 1 ||
-		service.Annotations["service.beta.openshift.io/serving-cert-secret-name"] != operand.Name+"-tls" ||
-		!maps.Equal(service.Spec.Selector, map[string]string{"app": operand.Name, "component": operand.Name}) {
+	if !nemo.GenerationChecksServiceReady(service, operand) {
 		return false, nil
 	}
-	port := service.Spec.Ports[0]
-	return port.Protocol == corev1.ProtocolTCP && port.Port == 443 && port.TargetPort.IntVal == 8443, nil
+	return true, nil
 }
 
 func guardrailDeploymentUsesImage(deployment *appsv1.Deployment, image string) bool {

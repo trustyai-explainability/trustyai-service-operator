@@ -24,7 +24,10 @@ import (
 func (r *EvalHubReconciler) isNemoGuardrailsSupported() bool {
 	mapper := r.RESTMapper()
 	if mapper == nil {
-		return false
+		// The manager always supplies a RESTMapper. Tests and fake clients can
+		// omit it, so fall back to the scheme, which records whether this build
+		// registers the operand type at all.
+		return r.Scheme != nil && r.Scheme.Recognizes(nemov1.GroupVersion.WithKind("NemoGuardrails"))
 	}
 	_, err := mapper.RESTMapping(nemov1.GroupVersion.WithKind("NemoGuardrails").GroupKind(), nemov1.GroupVersion.Version)
 	return err == nil

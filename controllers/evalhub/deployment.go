@@ -29,7 +29,7 @@ const (
 // systemProviderCMNames and systemCollectionCMNames are CMs copied from the operator namespace.
 // tenantProviderCMNames and tenantCollectionCMNames are CMs in the instance namespace labeled with type=tenant.
 func (r *EvalHubReconciler) reconcileDeployment(ctx context.Context, instance *evalhubv1.EvalHub, providerCMNames []string, collectionCMNames []string, tenantProviderCMNames []string, tenantCollectionCMNames []string) error {
-	configData, err := r.generateConfigData(ctx, instance)
+	configData, err := r.generateConfigData(ctx, instance, nil)
 	if err != nil {
 		return fmt.Errorf("failed to generate config data: %w", err)
 	}
@@ -94,7 +94,7 @@ func (r *EvalHubReconciler) reconcileDeploymentWithConfigData(ctx context.Contex
 
 // buildDeploymentSpec builds the deployment specification for EvalHub
 func (r *EvalHubReconciler) buildDeploymentSpec(ctx context.Context, instance *evalhubv1.EvalHub, providerCMNames []string, collectionCMNames []string, tenantProviderCMNames []string, tenantCollectionCMNames []string) (appsv1.DeploymentSpec, error) {
-	configData, err := r.generateConfigData(ctx, instance)
+	configData, err := r.generateConfigData(ctx, instance, nil)
 	if err != nil {
 		return appsv1.DeploymentSpec{}, fmt.Errorf("failed to generate config data: %w", err)
 	}

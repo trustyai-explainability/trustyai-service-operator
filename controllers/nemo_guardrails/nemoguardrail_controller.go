@@ -192,9 +192,11 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				return ctrl.Result{}, updateErr
 			}
 		}
-	} else if cond := utils.GetStatusCondition(nemoGuardrails.Status.Conditions, "GenerationChecksReady"); cond != nil && cond.Reason == invalidGenerationChecksReason {
-		// The resource no longer requests checks-only generation guardrails, so a
-		// rejection left by an earlier placement must not linger in the status.
+	} else if cond := utils.GetStatusCondition(nemoGuardrails.Status.Conditions, "GenerationChecksReady"); cond != nil &&
+		(cond.Status != corev1.ConditionTrue || cond.Reason != generationChecksNotApplicableReason) {
+		// The resource no longer requests checks-only generation guardrails. Clear
+		// whatever the previous reason was (a rejection or a valid placement left
+		// over from an earlier annotation) so the status reflects the current spec.
 		if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
 			utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", generationChecksNotApplicableReason, "generation checks-only guardrails are not enabled", corev1.ConditionTrue)
 			if saved.Status.Phase == utils.PhaseError {

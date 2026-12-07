@@ -286,7 +286,7 @@ func TestGenerateConfigData(t *testing.T) {
 	}
 
 	t.Run("should generate valid configuration data", func(t *testing.T) {
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		// Check keys exist
@@ -301,7 +301,7 @@ func TestGenerateConfigData(t *testing.T) {
 
 	t.Run("should render init timeout only when configured", func(t *testing.T) {
 		instance := evalHub.DeepCopy()
-		configData, err := reconciler.generateConfigData(context.Background(), instance)
+		configData, err := reconciler.generateConfigData(context.Background(), instance, nil)
 		require.NoError(t, err)
 
 		var defaultConfig EvalHubConfig
@@ -310,7 +310,7 @@ func TestGenerateConfigData(t *testing.T) {
 		assert.Nil(t, defaultConfig.Service.Init)
 
 		instance.Spec.Init = &evalhubv1.EvalHubInitSpec{}
-		configData, err = reconciler.generateConfigData(context.Background(), instance)
+		configData, err = reconciler.generateConfigData(context.Background(), instance, nil)
 		require.NoError(t, err)
 
 		var emptyInitConfig EvalHubConfig
@@ -322,7 +322,7 @@ func TestGenerateConfigData(t *testing.T) {
 			TestDataTimeout: "30m",
 		}
 
-		configData, err = reconciler.generateConfigData(context.Background(), instance)
+		configData, err = reconciler.generateConfigData(context.Background(), instance, nil)
 		require.NoError(t, err)
 
 		var configured EvalHubConfig
@@ -336,7 +336,7 @@ func TestGenerateConfigData(t *testing.T) {
 			TestDataTimeout: "0s",
 		}
 
-		configData, err = reconciler.generateConfigData(context.Background(), instance)
+		configData, err = reconciler.generateConfigData(context.Background(), instance, nil)
 		require.NoError(t, err)
 
 		var zeroConfig EvalHubConfig
@@ -358,7 +358,7 @@ func TestGenerateConfigData(t *testing.T) {
 				instance := evalHub.DeepCopy()
 				instance.Spec.Init = &evalhubv1.EvalHubInitSpec{TestDataTimeout: tc.value}
 
-				_, err := reconciler.generateConfigData(context.Background(), instance)
+				_, err := reconciler.generateConfigData(context.Background(), instance, nil)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "init.testDataTimeout")
 			})
@@ -366,12 +366,12 @@ func TestGenerateConfigData(t *testing.T) {
 	})
 
 	t.Run("should change config hash when init timeout changes", func(t *testing.T) {
-		defaultData, err := reconciler.generateConfigData(context.Background(), evalHub.DeepCopy())
+		defaultData, err := reconciler.generateConfigData(context.Background(), evalHub.DeepCopy(), nil)
 		require.NoError(t, err)
 
 		instance := evalHub.DeepCopy()
 		instance.Spec.Init = &evalhubv1.EvalHubInitSpec{TestDataTimeout: "30m"}
-		configuredData, err := reconciler.generateConfigData(context.Background(), instance)
+		configuredData, err := reconciler.generateConfigData(context.Background(), instance, nil)
 		require.NoError(t, err)
 
 		assert.NotEqual(t, evalHubConfigDataHash(defaultData), evalHubConfigDataHash(configuredData))
@@ -1245,7 +1245,7 @@ func TestGenerateConfigData_WithDatabase(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1290,7 +1290,7 @@ func TestGenerateConfigData_WithDatabase(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1320,7 +1320,7 @@ func TestGenerateConfigData_WithDatabase(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1354,7 +1354,7 @@ func TestGenerateConfigData_WithDatabase(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1402,7 +1402,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1456,7 +1456,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1505,7 +1505,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 					Scheme:    scheme,
 					Namespace: evalHub.Namespace,
 				}
-				_, err := reconciler.generateConfigData(context.Background(), evalHub)
+				_, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "tracerTimeout")
 			})
@@ -1535,7 +1535,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1569,7 +1569,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		_, err := reconciler.generateConfigData(context.Background(), evalHub)
+		_, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "enableJobContainerLogs")
 	})
@@ -1603,7 +1603,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig
@@ -1639,7 +1639,7 @@ func TestGenerateConfigData_WithOTEL(t *testing.T) {
 			Scheme:    scheme,
 			Namespace: evalHub.Namespace,
 		}
-		configData, err := reconciler.generateConfigData(context.Background(), evalHub)
+		configData, err := reconciler.generateConfigData(context.Background(), evalHub, nil)
 		require.NoError(t, err)
 
 		var config EvalHubConfig

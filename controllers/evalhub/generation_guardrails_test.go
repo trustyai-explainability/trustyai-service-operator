@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -289,6 +290,23 @@ func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenan
 	if err := c.Get(ctx, key, binding); err != nil || len(binding.Subjects) != 1 {
 		t.Fatalf("removed tenant retained access: %+v %v", binding.Subjects, err)
 	}
+	// Adding a tenant namespace changes only the operand ingress peers. The
+	// published guardrail config must stay in place (no EvalHub API rollout)
+	// while the new tenant still receives access and its CA bundle.
+	newTenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-two", Labels: map[string]string{tenantLabel: ""}}}
+	if err := c.Create(ctx, newTenant); err != nil {
+		t.Fatal(err)
+	}
+	configAfterAdd, err := r.reconcileGenerationGuardrails(ctx, instance)
+	if err != nil || configAfterAdd == nil {
+		t.Fatalf("adding a tenant withdrew the published guardrails: config=%+v err=%v", configAfterAdd, err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: newTenant.Name, Name: config.CAConfigMap}, &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("new tenant did not receive the guardrail CA: %v", err)
+	}
+	if err := c.Get(ctx, key, binding); err != nil || len(binding.Subjects) != 2 {
+		t.Fatalf("new tenant did not receive guardrail access: %+v %v", binding.Subjects, err)
+	}
 	if err := c.Delete(ctx, policy); err != nil {
 		t.Fatal(err)
 	}
@@ -513,5 +531,67 @@ func TestCleanupGenerationGuardrailsRetriesPruneWhenListFails(t *testing.T) {
 	}
 	if err := base.Get(ctx, client.ObjectKeyFromObject(source), &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("serving-CA marker was not removed after a successful prune: %v", err)
+	}
+}
+
+func TestReconcileGenerationGuardrailsReportsUnavailableWhenNemoCRDMissing(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv(guardrailPolicyEnv, "test-policy")
+	t.Setenv(guardrailModeEnv, "")
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, evalhubv1.AddToScheme, nemov1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance).Build()
+	// An empty REST mapper reports the NemoGuardrails type as not served, as on
+	// the EvalHub-only build.
+	r := &EvalHubReconciler{Client: c, Scheme: scheme, restMapper: meta.NewDefaultRESTMapper(nil), Namespace: guardrailTestNamespace}
+
+	config, err := r.reconcileGenerationGuardrails(ctx, instance)
+	if err != nil || config != nil {
+		t.Fatalf("missing CRD should disable generation without an error: config=%+v err=%v", config, err)
+	}
+	cond := utils.GetStatusCondition(instance.Status.Conditions, "GenerationGuardrailsReady")
+	if cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != guardrailsUnavailableReason {
+		t.Fatalf("unexpected guardrail condition: %+v", cond)
+	}
+}
+
+func TestReconcileGenerationGuardrailsDistinguishesConfigurationStates(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv(guardrailModeEnv, "")
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, evalhubv1.AddToScheme, nemov1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := &evalhubv1.EvalHub{ObjectMeta: metav1.ObjectMeta{Name: "hub", Namespace: "hub-ns", UID: "hub-uid"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(instance).Build()
+	r := &EvalHubReconciler{Client: c, Scheme: scheme, Namespace: guardrailTestNamespace}
+
+	for _, tc := range []struct {
+		name       string
+		policy     string
+		wantReason string
+	}{
+		{"not configured", "", guardrailsNotConfiguredReason},
+		{"policy not found", "missing-policy", guardrailsPolicyNotFoundReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(guardrailPolicyEnv, tc.policy)
+			inst := instance.DeepCopy()
+			config, err := r.reconcileGenerationGuardrails(ctx, inst)
+			if err != nil || config != nil {
+				t.Fatalf("expected guardrails to stay disabled: config=%+v err=%v", config, err)
+			}
+			cond := utils.GetStatusCondition(inst.Status.Conditions, "GenerationGuardrailsReady")
+			if cond == nil || cond.Reason != tc.wantReason {
+				t.Fatalf("want reason %q, got %+v", tc.wantReason, cond)
+			}
+		})
 	}
 }

@@ -142,4 +142,41 @@ var _ = Describe("NemoGuardrails generation checks-only placement", func() {
 		Expect(cond.Status).To(Equal(corev1.ConditionTrue))
 		Expect(cond.Reason).To(Equal(generationChecksNotApplicableReason))
 	})
+
+	It("clears a valid placement when the checks-only annotation is removed", func() {
+		const name = "valid-then-removed"
+		key := types.NamespacedName{Name: name, Namespace: namespace}
+		cr := newChecksOnly(name, map[string]string{
+			constants.AuthAnnotationKey: "true",
+			GenerationChecksAnnotation:  "true",
+		}, false)
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+
+		reconciler := &NemoGuardrailsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Namespace: namespace}
+		// The placement is valid, so the reconcile continues into readiness
+		// reconciliation and may fail on unrelated resources. That is not the
+		// subject of this assertion.
+		_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+
+		valid := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, key, valid)).To(Succeed())
+		validCond := utils.GetStatusCondition(valid.Status.Conditions, "GenerationChecksReady")
+		Expect(validCond).NotTo(BeNil())
+		Expect(validCond.Status).To(Equal(corev1.ConditionTrue))
+		Expect(validCond.Reason).To(Equal(validGenerationChecksReason))
+
+		By("removing the checks-only annotation")
+		patch := client.MergeFrom(valid.DeepCopy())
+		delete(valid.Annotations, GenerationChecksAnnotation)
+		Expect(k8sClient.Patch(ctx, valid, patch)).To(Succeed())
+
+		_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+
+		cleared := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, key, cleared)).To(Succeed())
+		clearedCond := utils.GetStatusCondition(cleared.Status.Conditions, "GenerationChecksReady")
+		Expect(clearedCond).NotTo(BeNil())
+		Expect(clearedCond.Status).To(Equal(corev1.ConditionTrue))
+		Expect(clearedCond.Reason).To(Equal(generationChecksNotApplicableReason))
+	})
 })

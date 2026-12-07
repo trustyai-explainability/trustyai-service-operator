@@ -180,7 +180,7 @@ func TestManagedTLSProfilesAndHTTPConfig(t *testing.T) {
 				require.NoError(t, err)
 				assertManagedHTTP(t, mcp, mcpContainerName, "EVALHUB_TLS_CERT_FILE", "EVALHUB_TLS_KEY_FILE", expected)
 			}
-			data, err := r.generateConfigData(context.Background(), instance)
+			data, err := r.generateConfigData(context.Background(), instance, nil)
 			require.NoError(t, err)
 			var apiConfig map[string]any
 			require.NoError(t, yaml.Unmarshal([]byte(data["config.yaml"]), &apiConfig))
