@@ -179,4 +179,49 @@ var _ = Describe("NemoGuardrails generation checks-only placement", func() {
 		Expect(clearedCond.Status).To(Equal(corev1.ConditionTrue))
 		Expect(clearedCond.Reason).To(Equal(generationChecksNotApplicableReason))
 	})
+	It("removes a target-namespace Route left published by a rejected checks-only placement during a workload move", func() {
+		const name = "moved-checks-only"
+		const infraNamespace = "redhat-ai-gateway-infra"
+		key := types.NamespacedName{Name: name, Namespace: namespace}
+
+		// The workload moved to the shared AI Gateway infra namespace, but
+		// Status.WorkloadNamespace still points at the previous namespace until the
+		// new Deployment is Ready.
+		cr := newChecksOnly(name, map[string]string{
+			constants.AuthAnnotationKey: "true",
+			GenerationChecksAnnotation:  "true",
+		}, true)
+		cr.Spec.AIGatewayMode = true
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		cr.Status.WorkloadNamespace = namespace
+		Expect(k8sClient.Status().Update(ctx, cr)).To(Succeed())
+
+		infra := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: infraNamespace}}
+		if err := k8sClient.Create(ctx, infra); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		// A Route published before the checks-only annotation was added lives in
+		// the target namespace and is owned cross-namespace.
+		routeName := prefixedWorkloadObjectName(namespace, name)
+		route := &routev1.Route{
+			ObjectMeta: metav1.ObjectMeta{Name: routeName, Namespace: infraNamespace},
+			Spec:       routev1.RouteSpec{To: routev1.RouteTargetReference{Kind: "Service", Name: routeName}},
+		}
+		Expect(utils.SetOwnerReference(cr, route, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, route)).To(Succeed())
+
+		// A controller running from a known platform namespace derives the shared
+		// infra namespace when aiGatewayMode is set.
+		reconciler := &NemoGuardrailsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Namespace: "redhat-ods-applications"}
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		rejected := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, key, rejected)).To(Succeed())
+		Expect(rejected.Status.Phase).To(Equal(utils.PhaseError))
+
+		removed := &routev1.Route{}
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), removed))).To(BeTrue())
+	})
 })

@@ -174,8 +174,11 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				return ctrl.Result{}, updateErr
 			}
 			// enforce internal-only exposure: a rejected checks-only placement must
-			// not leave the server published, regardless of spec.exposeRoute.
-			if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails)); err != nil {
+			// not leave the server published, regardless of spec.exposeRoute. A
+			// workload move can publish a Route in the target namespace before
+			// Status.WorkloadNamespace catches up, so clean the same namespace set
+			// as the deletion path (previous, current target, and CR namespaces).
+			if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails), r.workloadNamespace(nemoGuardrails)); err != nil {
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{}, nil
