@@ -16,6 +16,7 @@ import (
 	yamlv3 "gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,7 +39,8 @@ type ServiceConfig struct {
 
 // ServiceInitConfig represents the service.init section in config.yaml.
 type ServiceInitConfig struct {
-	TestDataTimeout string `json:"test_data_timeout,omitempty"`
+	TestDataTimeout   string `json:"test_data_timeout,omitempty"`
+	TestDataSizeLimit string `json:"test_data_size_limit,omitempty"`
 }
 
 // DatabaseConfig represents the database configuration in config.yaml
@@ -303,20 +305,36 @@ func (r *EvalHubReconciler) generateConfigData(ctx context.Context, instance *ev
 }
 
 func buildServiceInitConfig(spec *evalhubv1.EvalHubInitSpec) (*ServiceInitConfig, error) {
-	if spec == nil || spec.TestDataTimeout == "" {
+	if spec == nil {
 		return nil, nil
 	}
-	d, err := time.ParseDuration(spec.TestDataTimeout)
-	if err != nil {
-		return nil, fmt.Errorf("invalid init.testDataTimeout %q: %w", spec.TestDataTimeout, err)
+	out := &ServiceInitConfig{}
+	if spec.TestDataTimeout != "" {
+		d, err := time.ParseDuration(spec.TestDataTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("invalid init.testDataTimeout %q: %w", spec.TestDataTimeout, err)
+		}
+		if d < 0 {
+			return nil, fmt.Errorf("invalid init.testDataTimeout %q: duration must be greater than, or equal, to zero", spec.TestDataTimeout)
+		}
+		if d > 0 {
+			out.TestDataTimeout = spec.TestDataTimeout
+		}
 	}
-	if d < 0 {
-		return nil, fmt.Errorf("invalid init.testDataTimeout %q: duration must be greater than, or equal, to zero", spec.TestDataTimeout)
+	if spec.TestDataSizeLimit != "" {
+		q, err := resource.ParseQuantity(spec.TestDataSizeLimit)
+		if err != nil {
+			return nil, fmt.Errorf("invalid init.testDataSizeLimit %q: %w", spec.TestDataSizeLimit, err)
+		}
+		if q.Sign() <= 0 {
+			return nil, fmt.Errorf("invalid init.testDataSizeLimit %q: quantity must be greater than zero", spec.TestDataSizeLimit)
+		}
+		out.TestDataSizeLimit = spec.TestDataSizeLimit
 	}
-	if d == 0 {
+	if out.TestDataTimeout == "" && out.TestDataSizeLimit == "" {
 		return nil, nil
 	}
-	return &ServiceInitConfig{TestDataTimeout: spec.TestDataTimeout}, nil
+	return out, nil
 }
 
 func buildOTELConfig(spec *evalhubv1.OTELSpec) (*OTELConfig, error) {

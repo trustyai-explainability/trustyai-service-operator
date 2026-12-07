@@ -344,6 +344,22 @@ func TestGenerateConfigData(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, zeroConfig.Service.Init)
 		assert.NotContains(t, configData["config.yaml"], "test_data_timeout")
+
+		instance.Spec.Init = &evalhubv1.EvalHubInitSpec{
+			TestDataSizeLimit: "20Gi",
+		}
+
+		configData, err = reconciler.generateConfigData(context.Background(), instance)
+		require.NoError(t, err)
+
+		var sizeLimitConfig EvalHubConfig
+		err = yaml.Unmarshal([]byte(configData["config.yaml"]), &sizeLimitConfig)
+		require.NoError(t, err)
+		require.NotNil(t, sizeLimitConfig.Service.Init)
+		assert.Equal(t, "20Gi", sizeLimitConfig.Service.Init.TestDataSizeLimit)
+		assert.Empty(t, sizeLimitConfig.Service.Init.TestDataTimeout)
+		assert.Contains(t, configData["config.yaml"], "test_data_size_limit: 20Gi")
+		assert.NotContains(t, configData["config.yaml"], "test_data_timeout")
 	})
 
 	t.Run("should reject invalid init timeout", func(t *testing.T) {
@@ -361,6 +377,26 @@ func TestGenerateConfigData(t *testing.T) {
 				_, err := reconciler.generateConfigData(context.Background(), instance)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "init.testDataTimeout")
+			})
+		}
+	})
+
+	t.Run("should reject invalid init size limit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			value string
+		}{
+			{name: "unparseable", value: "not-a-quantity"},
+			{name: "negative", value: "-5Gi"},
+			{name: "zero", value: "0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				instance := evalHub.DeepCopy()
+				instance.Spec.Init = &evalhubv1.EvalHubInitSpec{TestDataSizeLimit: tc.value}
+
+				_, err := reconciler.generateConfigData(context.Background(), instance)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "init.testDataSizeLimit")
 			})
 		}
 	})
