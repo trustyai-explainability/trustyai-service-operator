@@ -53,8 +53,15 @@ data:
           - constraint_following
         modalities:
           - text
-        evaluation_targets:
-          - model
+        metadata:
+          schema_version: 1
+          evaluation_targets:
+            - model
+          model_roles:
+            - role: target
+              required: true
+            - role: judge
+              capabilities: [chat_completions]
         metrics:
           - hsr
           - ssr
