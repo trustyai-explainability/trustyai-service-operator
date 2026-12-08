@@ -964,7 +964,7 @@ var _ = Describe("NemoGuardrails Controller", func() {
 				},
 			},
 		}
-		Expect(buildManifestURL(nemo)).To(Equal(
+		Expect(buildManifestURL(nemo, namespace)).To(Equal(
 			"https://" + resourceName + "." + namespace + ".svc" +
 				manifestAdminPort + manifestPath,
 		))
@@ -977,8 +977,27 @@ var _ = Describe("NemoGuardrails Controller", func() {
 				Namespace: namespace,
 			},
 		}
-		Expect(buildManifestURL(nemo)).To(Equal(
+		Expect(buildManifestURL(nemo, namespace)).To(Equal(
 			"http://" + resourceName + "." + namespace + ".svc" + manifestPath,
+		))
+	})
+
+	It("should use the prefixed Service identity for a cross-namespace workload", func() {
+		infraNamespace := "redhat-ai-gateway-infra"
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      resourceName,
+				Namespace: namespace,
+				Annotations: map[string]string{
+					constants.AuthAnnotationKey: "true",
+				},
+			},
+		}
+		identity := newWorkloadIdentity(nemo, infraNamespace)
+		Expect(identity.Name).NotTo(Equal(resourceName))
+		Expect(buildManifestURL(nemo, infraNamespace)).To(Equal(
+			"https://" + identity.Name + "." + infraNamespace + ".svc" +
+				manifestAdminPort + manifestPath,
 		))
 	})
 })

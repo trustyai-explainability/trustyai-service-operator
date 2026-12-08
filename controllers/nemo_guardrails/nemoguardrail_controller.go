@@ -211,12 +211,6 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
-	// ====== Surface the capability manifest URL as a CR annotation ===================================================
-	if err := r.ensureManifestAnnotation(ctx, nemoGuardrails); err != nil {
-		utils.LogErrorUpdating(ctx, err, "manifest annotation", nemoGuardrails.Name, nemoGuardrails.Namespace)
-		return ctrl.Result{}, err
-	}
-
 	// ====== Ensure that old CRs without ExposeRoute are set to ExposeRoute = true ====================================
 	if nemoGuardrails.Spec.ExposeRoute == nil {
 		exposeRouteTrue := true
@@ -231,6 +225,14 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// ====== Resolve the workload namespace ==================================================================================
 	targetNamespace := r.workloadNamespace(nemoGuardrails)
+
+	// Surface the capability manifest URL after placement is known so the
+	// annotation matches the reconciled Service identity (same-ns or infra).
+	if err := r.ensureManifestAnnotation(ctx, nemoGuardrails, targetNamespace); err != nil {
+		utils.LogErrorUpdating(ctx, err, "manifest annotation", nemoGuardrails.Name, nemoGuardrails.Namespace)
+		return ctrl.Result{}, err
+	}
+
 	if targetNamespace != nemoGuardrails.Namespace {
 		ready, err := r.isWorkloadNamespaceReady(ctx, targetNamespace)
 		if err != nil {

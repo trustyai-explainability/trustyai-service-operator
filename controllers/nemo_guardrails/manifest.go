@@ -21,18 +21,19 @@ import (
 
 	nemoguardrailsv1alpha1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // buildManifestURL returns the in-cluster URL of the NeMo-Guardrails fork's
-// capability manifest endpoint for the given CR, using the same scheme and
-// default port as the reconciled Service (see service.tmpl.yaml).
-func buildManifestURL(nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails) string {
-	base := utils.GenerateNonTLSServiceURL(nemoGuardrails.Name, nemoGuardrails.Namespace)
+// capability manifest endpoint for the given CR. The Service name and
+// namespace come from the resolved workload identity (same objects as the
+// reconciled Service / status.Endpoint), not the CR name/namespace alone.
+func buildManifestURL(nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails, targetNamespace string) string {
+	identity := newWorkloadIdentity(nemoGuardrails, targetNamespace)
+	base := utils.GenerateNonTLSServiceURL(identity.Name, targetNamespace)
 	if utils.RequiresAuth(nemoGuardrails) {
-		base = utils.GenerateTLSServiceURL(
-			nemoGuardrails.Name,
-			nemoGuardrails.Namespace,
-		) + manifestAdminPort
+		base = utils.GenerateTLSServiceURL(identity.Name, targetNamespace) + manifestAdminPort
 	}
 	return base + manifestPath
 }
@@ -43,15 +44,32 @@ func buildManifestURL(nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails) str
 // configuration. This is best-effort metadata only: it does not require the
 // manifest endpoint to actually be served by the deployed image, so it stays
 // backwards-compatible with older NeMo-Guardrails deployments.
-func (r *NemoGuardrailsReconciler) ensureManifestAnnotation(ctx context.Context, nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails) error {
-	url := buildManifestURL(nemoGuardrails)
+func (r *NemoGuardrailsReconciler) ensureManifestAnnotation(ctx context.Context, nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails, targetNamespace string) error {
+	url := buildManifestURL(nemoGuardrails, targetNamespace)
 	if nemoGuardrails.Annotations[manifestAnnotationKey] == url {
 		return nil
 	}
 
-	if nemoGuardrails.Annotations == nil {
-		nemoGuardrails.Annotations = map[string]string{}
-	}
-	nemoGuardrails.Annotations[manifestAnnotationKey] = url
-	return r.Update(ctx, nemoGuardrails)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(nemoGuardrails), current); err != nil {
+			return err
+		}
+		if current.Annotations[manifestAnnotationKey] == url {
+			nemoGuardrails.Annotations = current.Annotations
+			nemoGuardrails.ResourceVersion = current.ResourceVersion
+			return nil
+		}
+		if current.Annotations == nil {
+			current.Annotations = map[string]string{}
+		}
+		current.Annotations[manifestAnnotationKey] = url
+		if err := r.Update(ctx, current); err != nil {
+			return err
+		}
+		nemoGuardrails.Annotations = current.Annotations
+		nemoGuardrails.ResourceVersion = current.ResourceVersion
+		return nil
+	})
+	return err
 }
