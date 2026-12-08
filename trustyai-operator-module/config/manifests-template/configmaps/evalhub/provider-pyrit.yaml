@@ -52,7 +52,7 @@ data:
     runtime:
       k8s:
         image: $(evalhub-provider-pyrit-image)
-        image_pull_policy: Always
+        image_pull_policy: always
         entrypoint:
           - python
           - main.py
