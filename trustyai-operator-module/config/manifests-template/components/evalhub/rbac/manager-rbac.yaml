@@ -36,6 +36,17 @@ rules:
 - apiGroups:
   - trustyai.opendatahub.io
   resources:
+  - nemoguardrails
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - delete
+- apiGroups:
+  - trustyai.opendatahub.io
+  resources:
   - evalhubs
   verbs:
   - get

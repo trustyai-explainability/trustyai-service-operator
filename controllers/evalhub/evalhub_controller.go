@@ -7,6 +7,7 @@ import (
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	evalhubv1 "github.com/trustyai-explainability/trustyai-service-operator/api/evalhub/v1"
+	nemov1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/pkg/tracing"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -56,6 +57,7 @@ type EvalHubReconciler struct {
 	EventRecorder         record.EventRecorder
 }
 
+//+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=nemoguardrails,verbs=get;list;watch;create;patch;delete
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=evalhubs,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=evalhubs/proxy,verbs=get;create
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=evalhubs/status,verbs=get;update;patch
@@ -226,6 +228,13 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if err := r.reconcileTenantNamespaces(ctx, instance); err != nil {
 			log.Error(err, "Failed to reconcile tenant namespaces")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to reconcile tenant namespaces: %v", err), corev1.ConditionFalse)
+			// The tenant namespace set could not be computed. Reconcile the
+			// generation guardrails anyway so stale tenant ingress and RBAC are
+			// revoked before the original tenant-namespace error is reported.
+			_, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
+			if guardrailErr != nil {
+				log.Error(guardrailErr, "Collection generation guardrails could not be configured")
+			}
 			r.recordErrorStatus(ctx, instance)
 			return err
 		}
@@ -243,8 +252,13 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 
 	var evalHubConfigData map[string]string
 	err = tracing.WithPhase(ctx, spanReconcileConfigMap, func(ctx context.Context) error {
+		guardrails, guardrailErr := r.reconcileGenerationGuardrails(ctx, instance)
+		if guardrailErr != nil {
+			log.Error(guardrailErr, "Collection generation guardrails could not be configured")
+			guardrails = nil
+		}
 		var generateErr error
-		evalHubConfigData, generateErr = r.generateConfigData(ctx, instance)
+		evalHubConfigData, generateErr = r.generateConfigData(ctx, instance, guardrails)
 		if generateErr != nil {
 			log.Error(generateErr, "Failed to generate ConfigMap data")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to generate ConfigMap data: %v", generateErr), corev1.ConditionFalse)
@@ -424,6 +438,27 @@ func (r *EvalHubReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespaceToEvalHubs), builder.OnlyMetadata, builder.WithPredicates(tenantLabelPredicate())).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapTenantConfigMapToEvalHub), builder.WithPredicates(tenantConfigMapPredicate()))
 
+	if supported, err := r.isNemoGuardrailsSupported(); err != nil {
+		// A transient RESTMapper error (e.g. discovery failing with
+		// "unable to retrieve the complete list of server APIs") must not be
+		// treated as "CRD not installed" and must not tear down the operand.
+		// The reconcile will surface the error and requeue; the watch is simply
+		// not registered until discovery succeeds.
+		log.Log.Error(err, "Failed to check NemoGuardrails support, skipping guardrail watches")
+	} else if supported {
+		// A managed generation-guardrail operand (and its Deployment and
+		// serving-CA ConfigMap) lives in the operator namespace, which may differ
+		// from the EvalHub namespace. Watching them re-evaluates guardrail
+		// readiness as soon as the operand becomes ready, the injected CA bundle
+		// changes, or the workload degrades, instead of waiting for the periodic
+		// requeue. The watches are added only when the CRD is served because the
+		// EvalHub-only build does not install it.
+		b = b.
+			Watches(&nemov1.NemoGuardrails{}, handler.EnqueueRequestsFromMapFunc(r.mapGuardrailOwnedToEvalHub), builder.WithPredicates(guardrailOperandPredicate())).
+			Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mapGuardrailDeploymentToEvalHub), builder.WithPredicates(guardrailDeploymentPredicate())).
+			Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapGuardrailOwnedToEvalHub), builder.OnlyMetadata, builder.WithPredicates(guardrailConfigMapPredicate()))
+	}
+
 	if r.isServiceMonitorSupported() {
 		b = b.Owns(&monitoringv1.ServiceMonitor{}, builder.OnlyMetadata)
 	}
@@ -558,6 +593,10 @@ func (r *EvalHubReconciler) handleDeletion(ctx context.Context, instance *evalhu
 	// Clean up cluster-scoped resources that won't be garbage collected
 	if err := r.cleanupClusterRoleBinding(ctx, instance); err != nil {
 		log.Error(err, "Failed to cleanup ClusterRoleBinding")
+		return RequeueWithError(err)
+	}
+
+	if err := r.cleanupGenerationGuardrails(ctx, instance); err != nil {
 		return RequeueWithError(err)
 	}
 

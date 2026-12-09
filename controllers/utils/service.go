@@ -15,6 +15,7 @@ type ServiceConfig struct {
 	Owner         metav1.Object
 	Version       string
 	UseAuthProxy  bool
+	ChecksOnly    bool
 	WorkloadName  string
 	SelectorName  string
 	PortName      string
