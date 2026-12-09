@@ -263,8 +263,10 @@ func TestReconcileGenerationGuardrailsRequiresReadyPinnedWorkloadAndRevokesTenan
 	if config, err := r.reconcileGenerationGuardrails(ctx, instance); config != nil || err != nil {
 		t.Fatalf("an unauthenticated Service was accepted: %+v %v", config, err)
 	}
-	service.Spec.Ports[0].Port = 443
-	service.Spec.Ports[0].TargetPort = intstr.FromInt32(8443)
+	service.Spec.Ports = []corev1.ServicePort{
+		{Port: 443, TargetPort: intstr.FromInt32(8443), Protocol: corev1.ProtocolTCP},
+		{Port: 444, TargetPort: intstr.FromInt32(8444), Protocol: corev1.ProtocolTCP},
+	}
 	if err := c.Update(ctx, service); err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,6 @@ package nemo_guardrails
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	nemoguardrailsv1alpha1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
@@ -170,18 +169,17 @@ func nemoCompatibilityIngressPorts(instance *nemoguardrailsv1alpha1.NemoGuardrai
 // the public listener, plus the authenticated admin listener when the peer names
 // it. The admin listener is published only while the auth proxy is enabled, so a
 // peer that asks for it without authentication is rejected rather than written as
-// a rule for a port nothing listens on.
+// a rule for a port nothing listens on. Checks-only preserves the admin
+// listener so NeMo remains operationally consistent; its network access is still
+// restricted to explicit peers (the operator peer for ChecksOnly or an
+// additionalIngress that names Admin) and to the create-on-NemoGuardrails
+// authorization the admin proxy enforces.
 func nemoAdditionalIngressPorts(
 	instance *nemoguardrailsv1alpha1.NemoGuardrails,
 	peer nemoguardrailsv1alpha1.NemoIngressPeer,
 	index int,
 ) ([]networkingv1.NetworkPolicyPort, error) {
 	ports := []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(nemoIngressListenerPort(instance))}
-	if generationChecksOnly(instance) && slices.ContainsFunc(peer.Listeners, func(listener nemoguardrailsv1alpha1.NemoListener) bool {
-		return listener != nemoguardrailsv1alpha1.NemoListenerPublic
-	}) {
-		return nil, fmt.Errorf("networkPolicy.additionalIngress[%d] may only use the public checks listener for generation guardrails", index)
-	}
 	if !peer.WantsAdminListener() {
 		return ports, nil
 	}
@@ -316,6 +314,20 @@ func buildNemoGuardrailsNetworkPolicy(instance *nemoguardrailsv1alpha1.NemoGuard
 				Ports: ports,
 			})
 		}
+	}
+	// Checks-only preserves the admin listener for operational consistency
+	// and restricts it to the operator controller. The admin proxy authorizes
+	// via `create` on the NemoGuardrails CR, so only the EvalHub operator
+	// (and other create-holders) can use it; network policy further restricts
+	// ingress to the manager Pod in the workload namespace.
+	if generationChecksOnly(instance) && utils.RequiresAuth(instance) {
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: nemoNamespaceNameSelector(targetNamespace),
+				PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "trustyai-service-operator"}},
+			}},
+			Ports: []networkingv1.NetworkPolicyPort{nemoNetworkPolicyTCPPort(nemoAuthProxyAdminPort)},
+		})
 	}
 	if nemoRouteExposureEnabled(instance) {
 		routerNamespaceSelector := metav1.LabelSelector{MatchLabels: map[string]string{

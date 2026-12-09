@@ -37,10 +37,20 @@ func TestGenerationChecksServiceReadyMatchesTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, GenerationChecksServiceReady(service, owner))
 
-	// An extra admin port moves the Service off the checks-only contract.
+	// The checks-only contract preserves the admin listener for operational
+	// consistency; removing it moves the Service off the contract.
+	missingAdmin := service.DeepCopy()
+	missingAdmin.Spec.Ports = missingAdmin.Spec.Ports[:1]
+	require.False(t, GenerationChecksServiceReady(missingAdmin, owner))
+
+	// A wrong admin port also fails, as does an unexpected extra port.
+	wrongAdmin := service.DeepCopy()
+	wrongAdmin.Spec.Ports[1].Port = 445
+	require.False(t, GenerationChecksServiceReady(wrongAdmin, owner))
+
 	extraPort := service.DeepCopy()
 	extraPort.Spec.Ports = append(extraPort.Spec.Ports, corev1.ServicePort{
-		Name: "admin", Protocol: corev1.ProtocolTCP, Port: 444, TargetPort: intstr.FromInt32(8444),
+		Name: "extra", Protocol: corev1.ProtocolTCP, Port: 445, TargetPort: intstr.FromInt32(8445),
 	})
 	require.False(t, GenerationChecksServiceReady(extraPort, owner))
 

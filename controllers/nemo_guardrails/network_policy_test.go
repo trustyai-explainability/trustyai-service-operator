@@ -923,22 +923,39 @@ func TestEvalHubGenerationChecksOnlyRoutes(t *testing.T) {
 	}
 	desired, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
 	require.NoError(t, err)
-	require.Len(t, desired.Policy.Spec.Ingress, 1)
+	require.Len(t, desired.Policy.Spec.Ingress, 2)
+	// Tenant peer is granted only the public checks listener.
 	assertNemoNetworkPolicyPorts(t, desired.Policy.Spec.Ingress[0], testNemoAuthProxyListener)
 	peer := desired.Policy.Spec.Ingress[0].From[0]
 	require.Equal(t, "tenant", peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"])
 	require.Equal(t, "evalhub-collection-generation", peer.PodSelector.MatchLabels["provider_id"])
+	// Operator admin peer is preserved for operational consistency.
+	assertNemoNetworkPolicyPorts(t, desired.Policy.Spec.Ingress[1], nemoAuthProxyAdminPort)
+	adminPeer := desired.Policy.Spec.Ingress[1].From[0]
+	require.Equal(t, owner.Namespace, adminPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"])
+	require.Equal(t, "trustyai-service-operator", adminPeer.PodSelector.MatchLabels["control-plane"])
 
 	additionalIngress := &owner.Spec.NetworkPolicy.AdditionalIngress[0]
 	additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerPublic}
 	explicitPublic, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
 	require.NoError(t, err)
 	require.Equal(t, desired.Policy.Spec.Ingress, explicitPublic.Policy.Spec.Ingress)
-	for _, listener := range []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerAdmin, "Unknown"} {
-		additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerPublic, listener}
-		_, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
-		require.ErrorContains(t, err, "may only use the public checks listener")
+	// Admin listeners are now preserved for checks-only; an explicit Admin peer
+	// is admitted when auth is enabled (same as non-checks-only).
+	for _, listener := range []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerAdmin} {
+		additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{listener}
+		withAdmin, err := buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
+		require.NoError(t, err)
+		// Tenant peer now includes admin, operator peer stays admin-only.
+		assertNemoNetworkPolicyPorts(t, withAdmin.Policy.Spec.Ingress[0], testNemoAuthProxyListener, nemoAuthProxyAdminPort)
 	}
+	// Unknown listeners still fail validation via the CRD/type layer, but for
+	// the in-test path we verify an unauthenticated admin request fails closed.
+	owner.Annotations = map[string]string{GenerationChecksAnnotation: "true", GenerationChecksPolicyAnnotation: "policy-uid"}
+	additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerAdmin}
+	_, err = buildNemoGuardrailsNetworkPolicy(owner, owner.Namespace)
+	require.ErrorContains(t, err, "requests the admin listener, but the custom resource does not request authentication")
+	owner.Annotations = map[string]string{constants.AuthAnnotationKey: "true", GenerationChecksAnnotation: "true", GenerationChecksPolicyAnnotation: "policy-uid"}
 	additionalIngress.Listeners = []nemoguardrailsv1alpha1.NemoListener{nemoguardrailsv1alpha1.NemoListenerPublic}
 
 	settings := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.ConfigMap, Namespace: owner.Namespace},
@@ -950,13 +967,17 @@ func TestEvalHubGenerationChecksOnlyRoutes(t *testing.T) {
 	deployment, err := r.createDeployment(t.Context(), owner, utils.CABundleInitContainerConfig{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "policy-uid", deployment.Spec.Template.Annotations[GenerationChecksPolicyAnnotation])
-	require.Len(t, deployment.Spec.Template.Spec.Containers, 2)
+	require.Len(t, deployment.Spec.Template.Spec.Containers, 3)
+	hasAdmin := false
 	for _, container := range deployment.Spec.Template.Spec.Containers {
-		require.NotEqual(t, "kube-rbac-proxy-admin", container.Name)
+		if container.Name == "kube-rbac-proxy-admin" {
+			hasAdmin = true
+		}
 		if container.Name == "kube-rbac-proxy" {
 			require.Contains(t, container.Args, "--allow-paths=/v1/checks")
 			require.Contains(t, container.Args, "--auth-token-audiences="+GenerationChecksEndpoint(owner.Name, owner.Namespace))
 			require.NotContains(t, container.Args, "--allow-paths=/v1/*,/v1/*/*")
 		}
 	}
+	require.True(t, hasAdmin, "checks-only should preserve kube-rbac-proxy-admin for operational consistency")
 }

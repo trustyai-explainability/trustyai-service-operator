@@ -17,12 +17,10 @@ spec:
       protocol: TCP
       port: 443
       targetPort: 8443
-    {{if not .ChecksOnly }}
     - name: {{ .AdminPortName }}
       protocol: TCP
       port: 444
       targetPort: 8444
-    {{end}}
     {{else}}
     - name: {{ .PortName }}
       protocol: TCP

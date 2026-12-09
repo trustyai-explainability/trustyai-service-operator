@@ -157,9 +157,7 @@ spec:
         - containerPort: 8000
       {{ if .UseAuthProxy }}
       - {{- template "kubeRBACProxy" .KubeRbacProxyConfig }}
-      {{ if not .ChecksOnly }}
       - {{- template "kubeRBACProxyAdmin" .KubeRbacProxyAdminConfig }}
-      {{ end }}
       serviceAccountName: {{.ServiceAccountName}}
       {{ end }}
       volumes:
