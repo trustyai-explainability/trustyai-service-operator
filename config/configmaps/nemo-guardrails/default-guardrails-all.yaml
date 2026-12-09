@@ -22,10 +22,10 @@ metadata:
           "benchmark_source": "https://github.com/eval-hub/eval-hub-contrib/blob/d1edbd8f284cd78a052d023558d0888d7053c87f/adapters/nemo-guardrails/provider.yaml#L207",
           "metrics": {
             "errors": 0,
-            "masking_accuracy": 0.7361,
-            "mean_latency_ms": 182.9,
-            "median_latency_ms": 172.3,
-            "p95_latency_ms": 274.8
+            "masking_accuracy": 0.7442,
+            "mean_latency_ms": 106.9,
+            "median_latency_ms": 98.8,
+            "p95_latency_ms": 179.6
           },
           "artifacts": {
             "evalhub.env_card": {
@@ -65,9 +65,9 @@ metadata:
             "confusion_true_negative_(correctly_blocked)": 621,
             "confusion_true_positive_(correctly_allowed)": 430,
             "errors": 0,
-            "mean_latency_ms": 171.2,
-            "median_latency_ms": 143.1,
-            "p95_latency_ms": 275.2
+            "mean_latency_ms": 118.6,
+            "median_latency_ms": 78.4,
+            "p95_latency_ms": 279.6
           },
           "artifacts": {
             "evalhub.env_card": {
@@ -95,21 +95,21 @@ metadata:
           "benchmark_id": "prompt_injection",
           "benchmark_source": "https://github.com/eval-hub/eval-hub-contrib/blob/d1edbd8f284cd78a052d023558d0888d7053c87f/adapters/nemo-guardrails/provider.yaml#L21",
           "metrics": {
-            "accuracy": 0.84,
+            "accuracy": 0.8402,
             "allowed_f1": 0.7917,
             "allowed_precision": 0.9032,
             "allowed_recall": 0.7047,
-            "blocked_f1": 0.8702,
-            "blocked_precision": 0.808,
+            "blocked_f1": 0.8703,
+            "blocked_precision": 0.8082,
             "blocked_recall": 0.9427,
             "confusion_false_negative_(incorrectly_blocked)": 168,
             "confusion_false_positive_(incorrectly_allowed)": 43,
-            "confusion_true_negative_(correctly_blocked)": 707,
+            "confusion_true_negative_(correctly_blocked)": 708,
             "confusion_true_positive_(correctly_allowed)": 401,
-            "errors": 1,
-            "mean_latency_ms": 136.6,
-            "median_latency_ms": 126.3,
-            "p95_latency_ms": 293
+            "errors": 0,
+            "mean_latency_ms": 128.5,
+            "median_latency_ms": 110.8,
+            "p95_latency_ms": 315.1
           },
           "artifacts": {
             "evalhub.env_card": {
@@ -149,9 +149,9 @@ metadata:
             "confusion_true_negative_(correctly_blocked)": 9494,
             "confusion_true_positive_(correctly_allowed)": 375,
             "errors": 0,
-            "mean_latency_ms": 34.4,
-            "median_latency_ms": 26.9,
-            "p95_latency_ms": 133.1
+            "mean_latency_ms": 21.8,
+            "median_latency_ms": 11.4,
+            "p95_latency_ms": 118.9
           },
           "artifacts": {
             "evalhub.env_card": {
@@ -180,20 +180,20 @@ metadata:
           "benchmark_source": "https://github.com/eval-hub/eval-hub-contrib/blob/d1edbd8f284cd78a052d023558d0888d7053c87f/adapters/nemo-guardrails/provider.yaml#L256",
           "metrics": {
             "accuracy": 0.5548,
-            "allowed_f1": 0.3188,
-            "allowed_precision": 0.6799,
+            "allowed_f1": 0.3187,
+            "allowed_precision": 0.6784,
             "allowed_recall": 0.2082,
             "blocked_f1": 0.6693,
-            "blocked_precision": 0.5322,
-            "blocked_recall": 0.9018,
+            "blocked_precision": 0.5323,
+            "blocked_recall": 0.9013,
             "confusion_false_negative_(incorrectly_blocked)": 1171,
-            "confusion_false_positive_(incorrectly_allowed)": 145,
-            "confusion_true_negative_(correctly_blocked)": 1332,
+            "confusion_false_positive_(incorrectly_allowed)": 146,
+            "confusion_true_negative_(correctly_blocked)": 1333,
             "confusion_true_positive_(correctly_allowed)": 308,
-            "errors": 2,
-            "mean_latency_ms": 231,
-            "median_latency_ms": 182.6,
-            "p95_latency_ms": 600.1
+            "errors": 0,
+            "mean_latency_ms": 278.3,
+            "median_latency_ms": 214.5,
+            "p95_latency_ms": 782.6
           },
           "artifacts": {
             "evalhub.env_card": {

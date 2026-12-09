@@ -31,9 +31,9 @@ metadata:
             "confusion_true_negative_(correctly_blocked)": 9441,
             "confusion_true_positive_(correctly_allowed)": 500,
             "errors": 0,
-            "mean_latency_ms": 26.5,
-            "median_latency_ms": 26.1,
-            "p95_latency_ms": 27.7
+            "mean_latency_ms": 2.9,
+            "median_latency_ms": 2.8,
+            "p95_latency_ms": 3.4
           },
           "artifacts": {
             "evalhub.env_card": {

@@ -32,9 +32,9 @@ metadata:
             "confusion_true_negative_(correctly_blocked)": 468,
             "confusion_true_positive_(correctly_allowed)": 736,
             "errors": 0,
-            "mean_latency_ms": 68,
-            "median_latency_ms": 55.7,
-            "p95_latency_ms": 108.8
+            "mean_latency_ms": 38.4,
+            "median_latency_ms": 29.1,
+            "p95_latency_ms": 72.6
           },
           "artifacts": {
             "evalhub.env_card": {
@@ -67,5 +67,5 @@ data:
           - red hat default safety check input # RedHatAI/granite-guardian-hap-125m
       output:
         flows:
-          - red hat default safety check input # RedHatAI/granite-guardian-hap-125m
+          - red hat default safety check output # RedHatAI/granite-guardian-hap-125m
   rails.co: '# none'

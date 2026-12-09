@@ -24,9 +24,9 @@ metadata:
           "metrics": {
             "errors": 0,
             "masking_accuracy": 0.7022,
-            "mean_latency_ms": 46.7,
-            "median_latency_ms": 43,
-            "p95_latency_ms": 71.3
+            "mean_latency_ms": 20.3,
+            "median_latency_ms": 17.9,
+            "p95_latency_ms": 38
           },
           "artifacts": {
             "evalhub.env_card": {
