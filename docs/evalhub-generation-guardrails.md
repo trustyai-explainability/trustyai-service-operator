@@ -43,7 +43,7 @@ When the policy, deployment or CA is unavailable, the Operator omits the guardra
 
 ## Qualify the release
 
-Use the exact NeMo image digest, policy revision, thresholds and staged detector revisions that will ship. Record the version combination and Safety approval. Use a generation Pod with the projected audience-bound token and the copied CA, then check the internal `POST /v1/guardrail/checks` endpoint with one message at a time.
+Use the exact NeMo image digest, policy revision, thresholds and staged detector revisions that will ship. Record the version combination and Safety approval. Use a generation Pod with the projected audience-bound token and the copied CA, then check the internal `POST /v1/checks` endpoint with one message at a time.
 
 - Verify input and output passes with all required per-message flow identities. Exercise short English, incidental foreign words and identifiers, legitimate safety goals, broad and borderline goals, a non-English goal, an off-topic goal, an injection attempt and a separately attributable exfiltration intent block.
 - Check the two output blockers independently with synthetic content and verify that the server blocks without silently rewriting the checked proposal. Verify the EvalHub error code and category for each block.
