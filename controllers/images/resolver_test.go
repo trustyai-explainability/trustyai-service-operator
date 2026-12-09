@@ -155,7 +155,7 @@ var _ = Describe("Image Resolver", func() {
 	})
 
 	Describe("Image Mappings", func() {
-		It("should have all 10 expected image mappings", func() {
+		It("should have all 9 expected image mappings", func() {
 			expectedMappings := map[string]string{
 				TrustyAIServiceImageKey:   RelatedImageTrustyAIService,
 				EvalHubImageKey:           RelatedImageEvalHub,
@@ -166,7 +166,6 @@ var _ = Describe("Image Resolver", func() {
 				NemoGuardrailsImageKey:    RelatedImageNemoGuardrailsServer,
 				LightevalProviderImageKey: RelatedImageEvalHubLighteval,
 				InspectProviderImageKey:   RelatedImageEvalHubInspectAI,
-				PyritProviderImageKey:     RelatedImageEvalHubPyrit,
 			}
 
 			Expect(imageMapping).To(HaveLen(len(expectedMappings)))

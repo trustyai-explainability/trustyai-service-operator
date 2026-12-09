@@ -14,5 +14,4 @@ var paramsEnvMap = map[string]string{
 	"nemo-guardrails-image":            "RELATED_IMAGE_ODH_TRUSTYAI_NEMO_GUARDRAILS_SERVER_IMAGE",
 	"evalhub-provider-lighteval-image": "RELATED_IMAGE_ODH_EVAL_HUB_LIGHTEVAL_IMAGE",
 	"evalhub-provider-inspect-image":   "RELATED_IMAGE_ODH_EVAL_HUB_INSPECTAI_IMAGE",
-	"evalhub-provider-pyrit-image":     "RELATED_IMAGE_ODH_EVAL_HUB_PYRIT_IMAGE",
 }

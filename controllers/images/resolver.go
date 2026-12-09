@@ -21,7 +21,6 @@ const (
 	NemoGuardrailsImageKey    = "nemo-guardrails-image"
 	LightevalProviderImageKey = "evalhub-provider-lighteval-image"
 	InspectProviderImageKey   = "evalhub-provider-inspect-image"
-	PyritProviderImageKey     = "evalhub-provider-pyrit-image"
 )
 
 // Operand image env vars injected by the ODH platform operator at deploy time
@@ -35,7 +34,6 @@ const (
 	RelatedImageNemoGuardrailsServer = "RELATED_IMAGE_ODH_TRUSTYAI_NEMO_GUARDRAILS_SERVER_IMAGE"
 	RelatedImageEvalHubLighteval     = "RELATED_IMAGE_ODH_EVAL_HUB_LIGHTEVAL_IMAGE"
 	RelatedImageEvalHubInspectAI     = "RELATED_IMAGE_ODH_EVAL_HUB_INSPECTAI_IMAGE"
-	RelatedImageEvalHubPyrit         = "RELATED_IMAGE_ODH_EVAL_HUB_PYRIT_IMAGE"
 )
 
 // imageMapping maps ConfigMap keys to their corresponding RELATED_IMAGE_* environment variable names
@@ -49,7 +47,6 @@ var imageMapping = map[string]string{
 	NemoGuardrailsImageKey:    RelatedImageNemoGuardrailsServer,
 	LightevalProviderImageKey: RelatedImageEvalHubLighteval,
 	InspectProviderImageKey:   RelatedImageEvalHubInspectAI,
-	PyritProviderImageKey:     RelatedImageEvalHubPyrit,
 }
 
 // GetImageFromConfigMap is the legacy function signature that now uses the unified resolver.
