@@ -438,7 +438,14 @@ func (r *EvalHubReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespaceToEvalHubs), builder.OnlyMetadata, builder.WithPredicates(tenantLabelPredicate())).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapTenantConfigMapToEvalHub), builder.WithPredicates(tenantConfigMapPredicate()))
 
-	if r.isNemoGuardrailsSupported() {
+	if supported, err := r.isNemoGuardrailsSupported(); err != nil {
+		// A transient RESTMapper error (e.g. discovery failing with
+		// "unable to retrieve the complete list of server APIs") must not be
+		// treated as "CRD not installed" and must not tear down the operand.
+		// The reconcile will surface the error and requeue; the watch is simply
+		// not registered until discovery succeeds.
+		log.Log.Error(err, "Failed to check NemoGuardrails support, skipping guardrail watches")
+	} else if supported {
 		// A managed generation-guardrail operand (and its Deployment and
 		// serving-CA ConfigMap) lives in the operator namespace, which may differ
 		// from the EvalHub namespace. Watching them re-evaluates guardrail

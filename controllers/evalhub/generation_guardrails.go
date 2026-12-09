@@ -231,7 +231,11 @@ func (r *EvalHubReconciler) reconcileGenerationGuardrails(ctx context.Context, i
 	if len(validation.IsDNS1123Subdomain(policyName)) != 0 || r.Namespace == "" {
 		return nil, fmt.Errorf("invalid operator guardrail policy reference")
 	}
-	if !r.isNemoGuardrailsSupported() {
+	supported, supportErr := r.isNemoGuardrailsSupported()
+	if supportErr != nil {
+		return nil, supportErr
+	}
+	if !supported {
 		// The NemoGuardrails CRD is not served by this build (an EvalHub-only
 		// installation). Revoke anything left by an earlier installation and
 		// report the guardrails as unavailable instead of failing every reconcile

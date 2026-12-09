@@ -1,6 +1,7 @@
 package evalhub
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -167,10 +168,30 @@ func TestGuardrailDeploymentPredicate(t *testing.T) {
 
 func TestIsNemoGuardrailsSupported(t *testing.T) {
 	t.Parallel()
-	require.False(t, (&EvalHubReconciler{}).isNemoGuardrailsSupported())
-	require.False(t, (&EvalHubReconciler{restMapper: meta.NewDefaultRESTMapper(nil)}).isNemoGuardrailsSupported())
+	supported, err := (&EvalHubReconciler{}).isNemoGuardrailsSupported()
+	require.NoError(t, err)
+	require.False(t, supported)
+	supported, err = (&EvalHubReconciler{restMapper: meta.NewDefaultRESTMapper(nil)}).isNemoGuardrailsSupported()
+	require.NoError(t, err)
+	require.False(t, supported)
 
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{nemov1.GroupVersion})
 	mapper.Add(nemov1.GroupVersion.WithKind("NemoGuardrails"), meta.RESTScopeNamespace)
-	require.True(t, (&EvalHubReconciler{restMapper: mapper}).isNemoGuardrailsSupported())
+	supported, err = (&EvalHubReconciler{restMapper: mapper}).isNemoGuardrailsSupported()
+	require.NoError(t, err)
+	require.True(t, supported)
+
+	// A transient discovery error must be returned and not treated as "not installed".
+	supported, err = (&EvalHubReconciler{restMapper: errorRESTMapper{err: errors.New("unable to retrieve the complete list of server APIs: nemo-guardrails.opendatahub.io/v1alpha1: connection refused")}}).isNemoGuardrailsSupported()
+	require.Error(t, err)
+	require.False(t, supported)
+}
+
+type errorRESTMapper struct {
+	meta.RESTMapper
+	err error
+}
+
+func (m errorRESTMapper) RESTMapping(_ schema.GroupKind, _ ...string) (*meta.RESTMapping, error) {
+	return nil, m.err
 }

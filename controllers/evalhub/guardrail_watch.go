@@ -9,6 +9,7 @@ import (
 	nemov1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,16 +22,29 @@ import (
 // isNemoGuardrailsSupported reports whether the NemoGuardrails CRD is served.
 // The EvalHub-only build does not install it, so the guardrail watches are added
 // only when the operand type resolves in the RESTMapper.
-func (r *EvalHubReconciler) isNemoGuardrailsSupported() bool {
+// It distinguishes a genuinely absent CRD (IsNoMatchError) from a transient
+// discovery error: the former is treated as unsupported, the latter is returned
+// as an error so the reconcile can fail without tearing down the operand.
+func (r *EvalHubReconciler) isNemoGuardrailsSupported() (bool, error) {
 	mapper := r.RESTMapper()
 	if mapper == nil {
 		// The manager always supplies a RESTMapper. Tests and fake clients can
 		// omit it, so fall back to the scheme, which records whether this build
 		// registers the operand type at all.
-		return r.Scheme != nil && r.Scheme.Recognizes(nemov1.GroupVersion.WithKind("NemoGuardrails"))
+		if r.Scheme != nil && r.Scheme.Recognizes(nemov1.GroupVersion.WithKind("NemoGuardrails")) {
+			return true, nil
+		}
+		return false, nil
 	}
 	_, err := mapper.RESTMapping(nemov1.GroupVersion.WithKind("NemoGuardrails").GroupKind(), nemov1.GroupVersion.Version)
-	return err == nil
+	switch {
+	case err == nil:
+		return true, nil
+	case meta.IsNoMatchError(err):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // guardrailOwnerRequest maps a resource owned by an EvalHub back to that
