@@ -19,7 +19,6 @@ package nemo_guardrails
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	nemoguardrailsv1alpha1 "github.com/trustyai-explainability/trustyai-service-operator/api/nemo_guardrails/v1alpha1"
@@ -74,9 +73,6 @@ const (
 // +kubebuilder:rbac:groups=apps,resources=deployments/finalizers,verbs=update
 
 func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if target := os.Getenv("EVALHUB_FVT_NEMO"); target != "" && req.NamespacedName.String() != target {
-		return ctrl.Result{}, nil
-	}
 	logger := log.FromContext(ctx)
 
 	// ====== Fetch instance of NemoGuardrails CR ======================================================================

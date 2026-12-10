@@ -41,21 +41,6 @@ The image must match the digest-qualified image resolved through `RELATED_IMAGE_
 
 When the policy, deployment or CA is unavailable, the Operator omits the guardrail configuration and reports `GenerationGuardrailsReady=False`. EvalHub continues serving existing resources and returns 503 for new generation requests. The condition reason distinguishes the states so an unset policy (the default `required` install) is not mistaken for a fault: `GuardrailsNotConfigured` means no policy is configured, `GuardrailsPolicyNotFound` means the configured policy ConfigMap is missing, `GuardrailsUnavailable` means the policy is present but the operand or its dependencies are not ready, and `GuardrailsConfigurationInvalid` reports a validation or reconcile error. For an explicitly designated development deployment, set `EVALHUB_DEV_DEPLOYMENT=true` and `EVALHUB_GENERATION_GUARDRAILS_MODE=dev_bypass` on the operator manager. Deploy product installations in the default `required` mode.
 
-## Scope a temporary FVT manager
-
-For a shared cluster test, run a temporary manager with only the EvalHub and NeMo
-controllers enabled. Set `EVALHUB_FVT_INSTANCE` to the target EvalHub resource
-as `namespace/name` and `EVALHUB_FVT_NEMO` to the generated NeMo resource in the
-applications namespace. The generated name is `evalhub-checks-` followed by the
-first 16 lowercase hex digits of SHA-256 of `namespace/name/UID` with no trailing
-newline. Enable the policy on the temporary manager.
-
-The filters limit reconciliation to those resources and limit generation
-guardrail access to the EvalHub instance namespace. Keep one active manager
-for the target instance and use the deployment's usual RBAC and webhook
-credentials. Remove the temporary policy reference and wait for the manager
-to clean up its NeMo operand before stopping it.
-
 ## Qualify the release
 
 Use the exact NeMo image digest, policy revision, thresholds and staged detector revisions that will ship. Record the version combination and Safety approval. Use a generation Pod with the projected audience-bound token and the copied CA, then check the internal `POST /v1/guardrail/checks` endpoint with one message at a time.

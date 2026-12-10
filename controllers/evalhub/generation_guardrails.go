@@ -165,9 +165,6 @@ func generationGuardrailName(instance *evalhubv1.EvalHub) string {
 
 func (r *EvalHubReconciler) generationGuardrailNamespaces(ctx context.Context, instance *evalhubv1.EvalHub) ([]string, error) {
 	names := []string{instance.Namespace}
-	if os.Getenv("EVALHUB_FVT_INSTANCE") != "" {
-		return names, nil
-	}
 	if instance.Spec.IsMultiTenancy() {
 		var namespaces corev1.NamespaceList
 		if err := r.List(ctx, &namespaces, client.HasLabels{tenantLabel}); err != nil {
