@@ -34,6 +34,7 @@ type DeploymentConfig struct {
 	NemoGuardrails           *nemoguardrailsv1alpha1.NemoGuardrails
 	ContainerImages          ContainerImages
 	UseAuthProxy             bool
+	ChecksOnly               bool
 	KubeRbacProxyConfig      *utils.KubeRBACProxyConfig
 	KubeRbacProxyAdminConfig *utils.KubeRBACProxyConfig
 	Namespace                string
@@ -257,6 +258,7 @@ func (r *NemoGuardrailsReconciler) createDeployment(ctx context.Context, nemoGua
 		NemoGuardrails:     nemoGuardrails,
 		ContainerImages:    containerImages,
 		UseAuthProxy:       utils.RequiresAuth(nemoGuardrails),
+		ChecksOnly:         generationChecksOnly(nemoGuardrails),
 		Namespace:          targetNamespace,
 		WorkloadName:       identity.Name,
 		SelectorName:       identity.Selector,
@@ -273,6 +275,9 @@ func (r *NemoGuardrailsReconciler) createDeployment(ctx context.Context, nemoGua
 		if err := r.setAuthConfig(ctx, nemoGuardrails, &deploymentConfig); err != nil {
 			return nil, err
 		}
+		if deploymentConfig.ChecksOnly {
+			deploymentConfig.KubeRbacProxyConfig.ChecksAudience = GenerationChecksEndpoint(identity.Name, targetNamespace)
+		}
 	}
 
 	var deployment *appsv1.Deployment
@@ -282,6 +287,12 @@ func (r *NemoGuardrailsReconciler) createDeployment(ctx context.Context, nemoGua
 		return nil, err
 	}
 	deployment.Namespace = targetNamespace
+	if deploymentConfig.ChecksOnly {
+		if deployment.Spec.Template.Annotations == nil {
+			deployment.Spec.Template.Annotations = make(map[string]string)
+		}
+		deployment.Spec.Template.Annotations[GenerationChecksPolicyAnnotation] = nemoGuardrails.Annotations[GenerationChecksPolicyAnnotation]
+	}
 	for i := range deployment.Spec.Template.Spec.Containers {
 		c := &deployment.Spec.Template.Spec.Containers[i]
 		if c.Name == "kube-rbac-proxy" || c.Name == "kube-rbac-proxy-admin" {

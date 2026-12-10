@@ -159,6 +159,58 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, updateErr
 		}
 	}
+	// ====== Validate authenticated internal-only placement for generation checks =====================================
+	if generationChecksOnly(nemoGuardrails) {
+		if !utils.RequiresAuth(nemoGuardrails) || nemoRouteExposureEnabled(nemoGuardrails) || nemoGuardrails.Spec.AIGatewayMode {
+			placementErr := fmt.Errorf("EvalHub generation guardrails require authenticated internal-only placement")
+			msg := placementErr.Error()
+			logger.Error(placementErr, "Invalid generation checks-only placement", "name", nemoGuardrails.Name, "namespace", nemoGuardrails.Namespace)
+			if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
+				utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", invalidGenerationChecksReason, msg, corev1.ConditionFalse)
+				utils.SetCompleteCondition(&saved.Status.Conditions, corev1.ConditionFalse, utils.ReconcileFailed, msg)
+				saved.Status.Phase = utils.PhaseError
+			}); updateErr != nil {
+				utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
+				return ctrl.Result{}, updateErr
+			}
+			// enforce internal-only exposure: a rejected checks-only placement must
+			// not leave the server published, regardless of spec.exposeRoute. A
+			// workload move can publish a Route in the target namespace before
+			// Status.WorkloadNamespace catches up, so clean the same namespace set
+			// as the deletion path (previous, current target, and CR namespaces).
+			if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails), r.workloadNamespace(nemoGuardrails)); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, nil
+		}
+		// Clear a previous rejection so a corrected configuration continues through normal readiness reconciliation.
+		if cond := utils.GetStatusCondition(nemoGuardrails.Status.Conditions, "GenerationChecksReady"); cond == nil || cond.Status != corev1.ConditionTrue || cond.Reason != validGenerationChecksReason {
+			if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
+				utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", validGenerationChecksReason, "generation checks-only placement is valid", corev1.ConditionTrue)
+				if saved.Status.Phase == utils.PhaseError {
+					saved.Status.Phase = utils.PhaseProgressing
+				}
+			}); updateErr != nil {
+				utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
+				return ctrl.Result{}, updateErr
+			}
+		}
+	} else if cond := utils.GetStatusCondition(nemoGuardrails.Status.Conditions, "GenerationChecksReady"); cond != nil &&
+		(cond.Status != corev1.ConditionTrue || cond.Reason != generationChecksNotApplicableReason) {
+		// The resource no longer requests checks-only generation guardrails. Clear
+		// whatever the previous reason was (a rejection or a valid placement left
+		// over from an earlier annotation) so the status reflects the current spec.
+		if _, updateErr := r.updateStatus(ctx, nemoGuardrails, func(saved *nemoguardrailsv1alpha1.NemoGuardrails) {
+			utils.SetResourceCondition(&saved.Status.Conditions, "GenerationChecks", generationChecksNotApplicableReason, "generation checks-only guardrails are not enabled", corev1.ConditionTrue)
+			if saved.Status.Phase == utils.PhaseError {
+				saved.Status.Phase = utils.PhaseProgressing
+			}
+		}); updateErr != nil {
+			utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
+			return ctrl.Result{}, updateErr
+		}
+	}
+
 	// ====== Ensure that old CRs without ExposeRoute are set to ExposeRoute = true ====================================
 	if nemoGuardrails.Spec.ExposeRoute == nil {
 		exposeRouteTrue := true
@@ -322,6 +374,7 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		Owner:         nemoGuardrails,
 		Version:       constants.Version,
 		UseAuthProxy:  useAuthProxy,
+		ChecksOnly:    generationChecksOnly(nemoGuardrails),
 		WorkloadName:  identity.Name,
 		SelectorName:  identity.Selector,
 		PortName:      identity.PortName,

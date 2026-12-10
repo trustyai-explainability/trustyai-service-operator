@@ -8,7 +8,12 @@
           - --tls-private-key-file=/etc/tls/private/tls.key
           - --upstream-ca-file=/etc/ssl/certs/ca-certificates.crt
           - --proxy-endpoints-port={{ .HealthPort }}
+          {{ if .ChecksAudience }}
+          - --allow-paths=/v1/checks
+          - --auth-token-audiences={{ .ChecksAudience }}
+          {{ else }}
           - --allow-paths=/v1/*,/v1/*/*
+          {{ end }}
           - --v=0
         ports:
           - containerPort: {{ .DownstreamPort }}

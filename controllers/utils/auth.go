@@ -15,6 +15,7 @@ type KubeRBACProxyConfig struct {
 	UpstreamHost       string
 	UpstreamPort       int
 	DownstreamPort     int
+	ChecksAudience     string
 	HealthPort         int
 }
 

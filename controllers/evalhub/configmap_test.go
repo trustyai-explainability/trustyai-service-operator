@@ -121,7 +121,7 @@ var _ = Describe("EvalHub ConfigMap", func() {
 			override := corev1.EnvVar{Name: "EVALHUB_GENERATION_STANDARD_MAX_TOOL_CALLS", Value: "80"}
 			evalHub.Spec.Env = append(evalHub.Spec.Env, override)
 
-			data, err := reconciler.generateConfigData(ctx, evalHub)
+			data, err := reconciler.generateConfigData(ctx, evalHub, nil)
 			Expect(err).NotTo(HaveOccurred())
 			var config EvalHubConfig
 			Expect(yaml.Unmarshal([]byte(data["config.yaml"]), &config)).To(Succeed())
@@ -383,7 +383,7 @@ var _ = Describe("EvalHub ConfigMap", func() {
 	Context("Configuration data generation", func() {
 		It("should generate valid configuration data", func() {
 			By("Generating configuration data")
-			configData, err := reconciler.generateConfigData(ctx, evalHub)
+			configData, err := reconciler.generateConfigData(ctx, evalHub, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Checking required keys are present")
