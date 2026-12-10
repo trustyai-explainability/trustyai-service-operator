@@ -974,7 +974,7 @@ func TestEvalHubGenerationChecksOnlyRoutes(t *testing.T) {
 			hasAdmin = true
 		}
 		if container.Name == "kube-rbac-proxy" {
-			require.Contains(t, container.Args, "--allow-paths=/v1/checks")
+			require.Contains(t, container.Args, "--allow-paths=/v1/guardrail/checks")
 			require.Contains(t, container.Args, "--auth-token-audiences="+GenerationChecksEndpoint(owner.Name, owner.Namespace))
 			require.NotContains(t, container.Args, "--allow-paths=/v1/*,/v1/*/*")
 		}

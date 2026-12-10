@@ -3,6 +3,7 @@ package evalhub
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -85,6 +86,9 @@ type EvalHubReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	if target := os.Getenv("EVALHUB_FVT_INSTANCE"); target != "" && req.NamespacedName.String() != target {
+		return ctrl.Result{}, nil
+	}
 	log := log.FromContext(ctx)
 	reconcileStart := time.Now()
 

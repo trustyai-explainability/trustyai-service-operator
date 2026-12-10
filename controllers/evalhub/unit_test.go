@@ -349,7 +349,7 @@ func TestGenerateConfigData(t *testing.T) {
 			TestDataSizeLimit: "20Gi",
 		}
 
-		configData, err = reconciler.generateConfigData(context.Background(), instance)
+		configData, err = reconciler.generateConfigData(context.Background(), instance, nil)
 		require.NoError(t, err)
 
 		var sizeLimitConfig EvalHubConfig
@@ -394,7 +394,7 @@ func TestGenerateConfigData(t *testing.T) {
 				instance := evalHub.DeepCopy()
 				instance.Spec.Init = &evalhubv1.EvalHubInitSpec{TestDataSizeLimit: tc.value}
 
-				_, err := reconciler.generateConfigData(context.Background(), instance)
+				_, err := reconciler.generateConfigData(context.Background(), instance, nil)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "init.testDataSizeLimit")
 			})
