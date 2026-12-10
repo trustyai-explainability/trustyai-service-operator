@@ -1000,6 +1000,42 @@ var _ = Describe("NemoGuardrails Controller", func() {
 				manifestAdminPort + manifestPath,
 		))
 	})
+
+	It("should derive the written manifest URL from the live CR auth annotation", func() {
+		controllerReconciler := &NemoGuardrailsReconciler{
+			Client:    k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Namespace: operatorNamespace,
+		}
+
+		By("Starting from an auth-enabled CR with no manifest annotation")
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, nemo)).To(Succeed())
+		Expect(nemo.Annotations[constants.AuthAnnotationKey]).To(Equal("true"))
+		delete(nemo.Annotations, manifestAnnotationKey)
+		Expect(k8sClient.Update(ctx, nemo)).To(Succeed())
+
+		By("Disabling auth on the live object while keeping auth=true in memory")
+		Expect(k8sClient.Get(ctx, typeNamespacedName, nemo)).To(Succeed())
+		inMemory := nemo.DeepCopy()
+		inMemory.Annotations[constants.AuthAnnotationKey] = "true"
+		delete(inMemory.Annotations, manifestAnnotationKey)
+
+		nemo.Annotations[constants.AuthAnnotationKey] = "false"
+		Expect(k8sClient.Update(ctx, nemo)).To(Succeed())
+
+		By("ensureManifestAnnotation should write the unauthenticated URL from the live CR")
+		Expect(controllerReconciler.ensureManifestAnnotation(ctx, inMemory, namespace)).To(Succeed())
+		expectedURL := "http://" + resourceName + "." + namespace + ".svc" + manifestPath
+		Expect(inMemory.Annotations[manifestAnnotationKey]).To(Equal(expectedURL))
+		// Validated in-memory auth must not be overwritten by the live CR copy-back.
+		Expect(inMemory.Annotations[constants.AuthAnnotationKey]).To(Equal("true"))
+
+		live := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, live)).To(Succeed())
+		Expect(live.Annotations[manifestAnnotationKey]).To(Equal(expectedURL))
+		Expect(live.Annotations[constants.AuthAnnotationKey]).To(Equal("false"))
+	})
 })
 
 var _ = Describe("NemoConfig schema validation", func() {

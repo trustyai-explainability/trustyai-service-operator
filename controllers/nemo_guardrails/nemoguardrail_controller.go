@@ -228,9 +228,13 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Surface the capability manifest URL after placement is known so the
 	// annotation matches the reconciled Service identity (same-ns or infra).
+	// Best-effort only: annotation update failures must not block workload
+	// reconcile. The normal success path already requeues, which retries the
+	// annotation without failing the operand pass.
+	manifestAnnotationFailed := false
 	if err := r.ensureManifestAnnotation(ctx, nemoGuardrails, targetNamespace); err != nil {
 		utils.LogErrorUpdating(ctx, err, "manifest annotation", nemoGuardrails.Name, nemoGuardrails.Namespace)
-		return ctrl.Result{}, err
+		manifestAnnotationFailed = true
 	}
 
 	if targetNamespace != nemoGuardrails.Namespace {
@@ -430,7 +434,12 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if updateErr != nil {
 		return ctrl.Result{}, updateErr
 	}
-	return ctrl.Result{Requeue: true, RequeueAfter: 30 * time.Second}, nil
+	result := ctrl.Result{Requeue: true, RequeueAfter: 30 * time.Second}
+	if manifestAnnotationFailed {
+		// Explicit requeue path when only the best-effort annotation failed.
+		logger.Info("requeueing to retry best-effort manifest annotation update")
+	}
+	return result, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

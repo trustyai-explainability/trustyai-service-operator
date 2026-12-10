@@ -44,20 +44,25 @@ func buildManifestURL(nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails, tar
 // configuration. This is best-effort metadata only: it does not require the
 // manifest endpoint to actually be served by the deployed image, so it stays
 // backwards-compatible with older NeMo-Guardrails deployments.
+//
+// The URL is always derived from the freshly fetched CR inside the conflict
+// retry so a concurrent auth annotation change cannot pin a stale scheme or
+// admin port. Only the manifest annotation key is copied back onto the
+// caller's in-memory object so validated auth state for the rest of the
+// reconcile pass is preserved.
 func (r *NemoGuardrailsReconciler) ensureManifestAnnotation(ctx context.Context, nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails, targetNamespace string) error {
-	url := buildManifestURL(nemoGuardrails, targetNamespace)
-	if nemoGuardrails.Annotations[manifestAnnotationKey] == url {
+	if desired := buildManifestURL(nemoGuardrails, targetNamespace); nemoGuardrails.Annotations[manifestAnnotationKey] == desired {
 		return nil
 	}
 
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &nemoguardrailsv1alpha1.NemoGuardrails{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(nemoGuardrails), current); err != nil {
 			return err
 		}
+		url := buildManifestURL(current, targetNamespace)
 		if current.Annotations[manifestAnnotationKey] == url {
-			nemoGuardrails.Annotations = current.Annotations
-			nemoGuardrails.ResourceVersion = current.ResourceVersion
+			setManifestAnnotationLocal(nemoGuardrails, url, current.ResourceVersion)
 			return nil
 		}
 		if current.Annotations == nil {
@@ -67,9 +72,15 @@ func (r *NemoGuardrailsReconciler) ensureManifestAnnotation(ctx context.Context,
 		if err := r.Update(ctx, current); err != nil {
 			return err
 		}
-		nemoGuardrails.Annotations = current.Annotations
-		nemoGuardrails.ResourceVersion = current.ResourceVersion
+		setManifestAnnotationLocal(nemoGuardrails, url, current.ResourceVersion)
 		return nil
 	})
-	return err
+}
+
+func setManifestAnnotationLocal(nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails, url, resourceVersion string) {
+	if nemoGuardrails.Annotations == nil {
+		nemoGuardrails.Annotations = map[string]string{}
+	}
+	nemoGuardrails.Annotations[manifestAnnotationKey] = url
+	nemoGuardrails.ResourceVersion = resourceVersion
 }
