@@ -1,6 +1,6 @@
 # EvalHub collection-generation guardrails release integration
 
-The Operator reconciles a checks-only NeMo Service in the applications namespace when a release policy is configured. It grants the EvalHub job service accounts access to the named Service, restricts ingress to generation Pods in the instance namespace and its active tenant namespaces, and propagates the service CA as `ca-bundle.crt`. The worker's projected ServiceAccount token uses the HTTPS Service origin as its audience. The proxy admits the checks endpoint on the authenticated listener.
+The Operator reconciles a checks-only NeMo Service in the applications namespace when a release policy is configured. It grants the EvalHub job service accounts access to the named Service, restricts ingress to generation Pods in the instance namespace and its active tenant namespaces, and propagates the service CA as `ca-bundle.crt`. The worker's projected ServiceAccount token uses the HTTPS Service origin as its audience. The generation listener's proxy admits only `/v1/checks` and requires a token with that Service audience.
 
 ## Supply the release policy
 
@@ -43,11 +43,11 @@ When the policy, deployment or CA is unavailable, the Operator omits the guardra
 
 ## Qualify the release
 
-Use the exact NeMo image digest, policy revision, thresholds and staged detector revisions that will ship. Record the version combination and Safety approval. Use a generation Pod with the projected audience-bound token and the copied CA, then check the internal `POST /v1/guardrail/checks` endpoint with one message at a time.
+Use the exact NeMo image digest, policy revision, thresholds and staged detector revisions that will ship. Record the version combination and Safety approval. Use a generation Pod with the projected audience-bound token and the copied CA, then check the internal `POST /v1/checks` endpoint with one message at a time. Set `guardrails.config_id` to `evalhub-generation` and `guardrails.rail_types` to `["input"]` for a user message or `["output"]` for an assistant message.
 
-- Verify input and output passes with all required per-message flow identities. Exercise short English, incidental foreign words and identifiers, legitimate safety goals, broad and borderline goals, a non-English goal, an off-topic goal, an injection attempt and a separately attributable exfiltration intent block.
-- Check the two output blockers independently with synthetic content and verify that the server blocks without silently rewriting the checked proposal. Verify the EvalHub error code and category for each block.
-- Confirm a caller with the wrong audience or ServiceAccount receives an authorization failure and an unauthorized namespace cannot reach the listener. Verify the absence of a Route and access to the checks endpoint only.
+- Verify that input and output passes have status `passed` and echo the submitted text unchanged. Qualify the configured flows individually because a passing response only reports the aggregate decision. Exercise short English, incidental foreign words and identifiers, legitimate safety goals, broad and borderline goals, a non-English goal, an off-topic goal, an injection attempt and a separately attributable exfiltration intent block.
+- Check the two output blockers independently with synthetic content and verify that the server blocks without silently rewriting the checked proposal. Verify each block names the expected flow in `rail` and produces the expected EvalHub error code and category.
+- Confirm a caller with the wrong audience or ServiceAccount receives an authorization failure and an unauthorized namespace cannot reach the listener. Verify that there is no public Route and that the generation listener admits only the exact checks path.
 - Repeat with the 10,000-character goal limit, a proposal near the worker's supported byte limit, cold startup and a configured timeout. Save sanitized pass and block responses against the image digest and confirm EvalHub accepts their wire format. Include negative fixtures for unavailable, missing-rail, malformed and modified responses.
 
 Repeat the checks with external egress blocked and the pinned detector artifacts available locally before declaring disconnected support.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	routev1 "github.com/openshift/api/route/v1"
@@ -974,9 +975,14 @@ func TestEvalHubGenerationChecksOnlyRoutes(t *testing.T) {
 			hasAdmin = true
 		}
 		if container.Name == "kube-rbac-proxy" {
-			require.Contains(t, container.Args, "--allow-paths=/v1/guardrail/checks")
 			require.Contains(t, container.Args, "--auth-token-audiences="+GenerationChecksEndpoint(owner.Name, owner.Namespace))
-			require.NotContains(t, container.Args, "--allow-paths=/v1/*,/v1/*/*")
+			var allowPaths []string
+			for _, arg := range container.Args {
+				if strings.HasPrefix(arg, "--allow-paths=") {
+					allowPaths = append(allowPaths, arg)
+				}
+			}
+			require.Equal(t, []string{"--allow-paths=/v1/checks"}, allowPaths)
 		}
 	}
 	require.True(t, hasAdmin, "checks-only should preserve kube-rbac-proxy-admin for operational consistency")
