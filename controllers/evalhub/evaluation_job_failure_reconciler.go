@@ -64,8 +64,11 @@ const (
 	evalHubInstanceNameLabel      = "evalhub_instance_name"
 	evalHubInstanceNamespaceLabel = "evalhub_instance_namespace"
 	// annotationFailurePending: in-flight until the remote outcome is resolved.
-	annotationFailureRequest               = "trustyai.opendatahub.io/evalhub-failure-request"
-	annotationFailurePending               = "trustyai.opendatahub.io/evalhub-failure-pending"
+	annotationFailureRequest = "trustyai.opendatahub.io/evalhub-failure-request"
+	annotationFailurePending = "trustyai.opendatahub.io/evalhub-failure-pending"
+	// A rejected report is not pending or delivered. Clear this annotation after
+	// correcting the request metadata or service configuration to retry explicitly.
+	annotationFailureRejected              = "trustyai.opendatahub.io/evalhub-failure-rejected"
 	annotationFailureAccepted              = "trustyai.opendatahub.io/evalhub-failure-accepted"
 	annotationFailureMessage               = "trustyai.opendatahub.io/evalhub-failure-message"
 	annotationFailureReported              = "trustyai.opendatahub.io/evalhub-failure-reported"
@@ -264,7 +267,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !ok || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
-			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) {
+			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) {
 				return false
 			}
 			// Resume accepted-but-unpromoted reports after operator restart:
@@ -283,7 +286,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !okNew || !okOld || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
-			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) {
+			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) {
 				return false
 			}
 			// This reconciler writes annotationFailurePending itself. An update
@@ -426,6 +429,12 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 
 	if failureAlreadyReported(&job) {
 		setJobFailureAction("skip")
+		return ctrl.Result{}, nil
+	}
+	// Pod events and informer replays can bypass the Job update predicate.
+	// A permanent rejection must survive those events and operator restarts.
+	if failureReportRejected(&job) {
+		setJobFailureAction("skip_rejected")
 		return ctrl.Result{}, nil
 	}
 
@@ -603,6 +612,16 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			switch {
 			case errors.Is(err, errEvalHubConditionalReportRejected):
 				setJobFailureAction("post_rejected")
+				// Clearing pending alone would let a later Job update rebuild and
+				// resend the same rejected report. Persist its rejection atomically
+				// with cleanup, without claiming delivery or a benchmark failure.
+				patch := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
+				delete(job.Annotations, annotationFailurePending)
+				delete(job.Annotations, annotationFailureRequest)
+				job.Annotations[annotationFailureRejected] = err.Error()
+				if patchErr := r.Patch(ctx, &job, patch); patchErr != nil {
+					return ctrl.Result{}, fmt.Errorf("record rejected EvalHub failure report: %w", patchErr)
+				}
 				return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("report terminal Job %s/%s to EvalHub (evaluation %s, benchmark %s/%s at index %d): %w",
 					job.Namespace, job.Name, report.JobID, report.ProviderID, report.BenchmarkID, report.BenchmarkIndex, err))
 			case errors.Is(err, errEvalHubReportAlreadyTerminal):
@@ -1754,6 +1773,10 @@ func failureAlreadyReported(job *batchv1.Job) bool {
 		return false
 	}
 	return job.Annotations[annotationFailureReported] == "true"
+}
+
+func failureReportRejected(job *batchv1.Job) bool {
+	return job.Annotations[annotationFailureRejected] != ""
 }
 
 // serverAlreadyHandledFailure returns true when the EvalHub server has already set evaluation-phase=Failed

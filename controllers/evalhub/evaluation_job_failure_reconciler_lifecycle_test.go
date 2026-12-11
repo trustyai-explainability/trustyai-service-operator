@@ -2899,8 +2899,9 @@ func TestJobFailureReconciler_TerminalJobFallback(t *testing.T) {
 			var stored batchv1.Job
 			require.NoError(t, fc.Get(ctx, req.NamespacedName, &stored))
 			if tc.wantRejected {
-				assert.NotEmpty(t, stored.Annotations[annotationFailureRequest])
-				assert.Equal(t, "true", stored.Annotations[annotationFailurePending])
+				assert.NotContains(t, stored.Annotations, annotationFailureRequest)
+				assert.NotContains(t, stored.Annotations, annotationFailurePending)
+				assert.Contains(t, stored.Annotations[annotationFailureRejected], fmt.Sprintf("HTTP %d", tc.statusCode))
 			} else {
 				assert.NotContains(t, stored.Annotations, annotationFailureRequest)
 				assert.NotContains(t, stored.Annotations, annotationFailurePending)
