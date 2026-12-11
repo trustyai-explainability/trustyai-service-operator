@@ -68,7 +68,9 @@ const (
 	annotationFailurePending = "trustyai.opendatahub.io/evalhub-failure-pending"
 	// A rejected report is not pending or delivered. Clear this annotation after
 	// correcting the request metadata or service configuration to retry explicitly.
-	annotationFailureRejected              = "trustyai.opendatahub.io/evalhub-failure-rejected"
+	annotationFailureRejected = "trustyai.opendatahub.io/evalhub-failure-rejected"
+	// Preserve known diagnostics independently of a rejected request's identity.
+	annotationFailureDiagnostic            = "trustyai.opendatahub.io/evalhub-failure-diagnostic"
 	annotationFailureAccepted              = "trustyai.opendatahub.io/evalhub-failure-accepted"
 	annotationFailureMessage               = "trustyai.opendatahub.io/evalhub-failure-message"
 	annotationFailureReported              = "trustyai.opendatahub.io/evalhub-failure-reported"
@@ -309,8 +311,8 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 }
 
 // onlyFailurePendingAnnotationChanged reports whether the only difference between
-// the two Job versions is the in-flight failure marker or request written by this
-// reconciler. Such self-writes must not re-enqueue the Job: every enqueue re-runs
+// the two Job versions is the in-flight failure marker, request, or associated
+// diagnostic cleanup. Such self-writes must not re-enqueue the Job: every enqueue re-runs
 // detection and repeats the EvalHub POST while the pod still shows the failure.
 func onlyFailurePendingAnnotationChanged(oldJob, newJob *batchv1.Job) bool {
 	oldValue, oldHad := oldJob.Annotations[annotationFailurePending]
@@ -322,8 +324,10 @@ func onlyFailurePendingAnnotationChanged(oldJob, newJob *batchv1.Job) bool {
 	newCopy := newJob.DeepCopy()
 	delete(oldCopy.Annotations, annotationFailurePending)
 	delete(oldCopy.Annotations, annotationFailureRequest)
+	delete(oldCopy.Annotations, annotationFailureDiagnostic)
 	delete(newCopy.Annotations, annotationFailurePending)
 	delete(newCopy.Annotations, annotationFailureRequest)
+	delete(newCopy.Annotations, annotationFailureDiagnostic)
 	// Removing the last annotation leaves an empty map. Treat it like an
 	// omitted map so persisting or clearing a request does not re-enqueue the Job.
 	if len(oldCopy.Annotations) == 0 {
@@ -443,6 +447,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 	var report *evalHubFailureRequest
 	var baseURL string
 	var assessment failureAssessment
+	var diagnostic evalHubFailureDiagnostic
 	if raw := job.Annotations[annotationFailureRequest]; raw != "" {
 		report = &evalHubFailureRequest{}
 		if err := json.Unmarshal([]byte(raw), report); err != nil {
@@ -453,9 +458,16 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		}
 		msg = report.Message
 	}
-	// A conditional request still needs a definite outcome when the server has
-	// already published a phase label. The label cannot identify who reported it.
-	if serverAlreadyHandledFailure(&job) && (report == nil || report.Precondition == "") {
+	// Conditional requests and explicit retries with saved diagnostics still
+	// need a definite outcome. The server's phase label cannot identify the reporter.
+	if serverAlreadyHandledFailure(&job) && !accepted && (report == nil || report.Precondition == "") && job.Annotations[annotationFailureDiagnostic] == "" {
+		// Legacy requests cannot identify which reporter set the phase label.
+		// Discard their stale pending state without claiming operator delivery.
+		if job.Annotations[annotationFailurePending] != "" || report != nil {
+			if err := r.clearFailurePendingAnnotation(ctx, &job, "clear server-handled legacy failure request"); err != nil {
+				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			}
+		}
 		log.Info("skip: EvalHub server already set failure label",
 			append(failureWatcherLogFields(), "action", "skip_server_handled",
 				"job", job.Name, "namespace", job.Namespace)...)
@@ -491,7 +503,19 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 	if !accepted && report == nil {
-		assessment = r.assessJobFailure(ctx, &job, reconcileStart)
+		if raw := job.Annotations[annotationFailureDiagnostic]; raw != "" {
+			if err := json.Unmarshal([]byte(raw), &diagnostic); err != nil {
+				return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("decode rejected failure diagnostic: %w", err))
+			}
+			if strings.TrimSpace(diagnostic.Message) == "" {
+				return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("rejected failure diagnostic has no message on Job %s/%s", job.Namespace, job.Name))
+			}
+			// An explicit retry may outlive the Pod. Keep its known failure
+			// evidence while resolving the request identity from current metadata.
+			assessment = failureAssessment{failed: true, message: diagnostic.Message, exitCode: diagnostic.ExitCode}
+		} else {
+			assessment = r.assessJobFailure(ctx, &job, reconcileStart)
+		}
 		failed, detectedMsg, err := assessment.failed, assessment.message, assessment.err
 		if err != nil && !failed {
 			return ctrl.Result{}, fmt.Errorf("detect failure: %w", err)
@@ -582,7 +606,10 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 				JobID: jobID, ProviderID: providerID, BenchmarkID: benchmarkID,
 				BenchmarkIndex: benchmarkIndexFromJob(&job), Message: msg, ExitCode: assessment.exitCode,
 			}
-			if condition := trueJobCondition(job.Status.Conditions, batchv1.JobFailed); condition != nil {
+			if diagnostic.Message != "" {
+				report.Precondition = failurePreconditionNonterminal
+				report.CompletedAt = diagnostic.CompletedAt
+			} else if condition := trueJobCondition(job.Status.Conditions, batchv1.JobFailed); condition != nil {
 				report.Precondition = failurePreconditionNonterminal
 				if !condition.LastTransitionTime.IsZero() {
 					report.CompletedAt = condition.LastTransitionTime.UTC().Format(time.RFC3339)
@@ -612,6 +639,12 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			switch {
 			case errors.Is(err, errEvalHubConditionalReportRejected):
 				setJobFailureAction("post_rejected")
+				diagnosticJSON, encodeErr := json.Marshal(evalHubFailureDiagnostic{
+					Message: report.Message, ExitCode: report.ExitCode, CompletedAt: report.CompletedAt,
+				})
+				if encodeErr != nil {
+					return ctrl.Result{}, fmt.Errorf("encode rejected failure diagnostic: %w", encodeErr)
+				}
 				// Clearing pending alone would let a later Job update rebuild and
 				// resend the same rejected report. Persist its rejection atomically
 				// with cleanup, without claiming delivery or a benchmark failure.
@@ -619,6 +652,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 				delete(job.Annotations, annotationFailurePending)
 				delete(job.Annotations, annotationFailureRequest)
 				job.Annotations[annotationFailureRejected] = err.Error()
+				job.Annotations[annotationFailureDiagnostic] = string(diagnosticJSON)
 				if patchErr := r.Patch(ctx, &job, patch); patchErr != nil {
 					return ctrl.Result{}, fmt.Errorf("record rejected EvalHub failure report: %w", patchErr)
 				}
@@ -678,6 +712,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 	delete(job.Annotations, annotationFailureRequest)
 	delete(job.Annotations, annotationFailureAccepted)
 	delete(job.Annotations, annotationFailureMessage)
+	delete(job.Annotations, annotationFailureDiagnostic)
 	delete(job.Annotations, annotationImagePullBackOffObservations)
 	job.Annotations[annotationFailureReported] = "true"
 	job.Annotations[annotationEvaluationStatus] = msg
@@ -1804,12 +1839,13 @@ func acceptedFailureMessage(job *batchv1.Job) string {
 }
 
 // clearFailurePendingAnnotation removes the in-flight marker and logs when the
-// cleanup patch fails. It also removes the saved request after a confirmed
-// superseding result; unresolved requests are retained until their outcome is known.
+// cleanup patch fails. It also removes the saved request and diagnostic after a
+// confirmed superseding result; unresolved requests remain until their outcome is known.
 func (r *EvalHubEvaluationJobFailureReconciler) clearFailurePendingAnnotation(ctx context.Context, job *batchv1.Job, failureLogMessage string) error {
-	revert := client.MergeFrom(job.DeepCopy())
+	revert := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	delete(job.Annotations, annotationFailurePending)
 	delete(job.Annotations, annotationFailureRequest)
+	delete(job.Annotations, annotationFailureDiagnostic)
 	if len(job.Annotations) == 0 {
 		job.Annotations = nil
 	}
@@ -1833,6 +1869,14 @@ type evalHubFailureRequest struct {
 	ExitCode       int32  `json:"exit_code,omitempty"`
 	Precondition   string `json:"precondition,omitempty"`
 	CompletedAt    string `json:"completed_at,omitempty"`
+}
+
+// evalHubFailureDiagnostic survives permanent rejection until an explicit retry
+// settles. Identity is deliberately omitted so corrected Job metadata takes effect.
+type evalHubFailureDiagnostic struct {
+	Message     string `json:"message"`
+	ExitCode    int32  `json:"exit_code,omitempty"`
+	CompletedAt string `json:"completed_at,omitempty"`
 }
 
 // JSON body compatible with EvalHub pkg/api StatusEvent.
@@ -2006,7 +2050,7 @@ func postEvalHubBenchmarkFailed(ctx context.Context, restCfg *rest.Config, baseU
 func conditionalFailureReportResult(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
-		return fmt.Errorf("%w: HTTP %d", errEvalHubConditionalReportRejected, resp.StatusCode)
+		return fmt.Errorf("%w: HTTP %d%s", errEvalHubConditionalReportRejected, resp.StatusCode, conditionalFailureResponseDetails(resp))
 	case http.StatusOK:
 		// The response carries only one small status field.
 		const maxOutcomeBytes = 4096
@@ -2032,8 +2076,43 @@ func conditionalFailureReportResult(resp *http.Response) error {
 			return fmt.Errorf("unexpected conditional EvalHub failure outcome %q", result.Outcome)
 		}
 	default:
-		return fmt.Errorf("conditional EvalHub failure report returned %s without an outcome", resp.Status)
+		return fmt.Errorf("conditional EvalHub failure report returned %s without an outcome%s", resp.Status, conditionalFailureResponseDetails(resp))
 	}
+}
+
+// conditionalFailureResponseDetails accepts only EvalHub's structured error
+// fields. Unreadable, oversized, or non-JSON bodies never change retry policy.
+func conditionalFailureResponseDetails(resp *http.Response) string {
+	if resp.Body == nil {
+		return ""
+	}
+	const maxErrorBytes = 4096
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes+1))
+	if err != nil || len(body) > maxErrorBytes {
+		return ""
+	}
+	var detail struct {
+		MessageCode string `json:"message_code"`
+		Message     string `json:"message"`
+		Trace       string `json:"trace"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		return ""
+	}
+	var parts []string
+	if code := boundedJobDiagnostic(detail.MessageCode, 64); code != "" {
+		parts = append(parts, "message_code="+code)
+	}
+	if message := boundedJobDiagnostic(detail.Message, 512); message != "" {
+		parts = append(parts, "message="+message)
+	}
+	if trace := boundedJobDiagnostic(detail.Trace, 128); trace != "" {
+		parts = append(parts, "trace="+trace)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(parts, "; ")
 }
 
 // evalHubJobBenchmarkState is the per-benchmark status returned by
