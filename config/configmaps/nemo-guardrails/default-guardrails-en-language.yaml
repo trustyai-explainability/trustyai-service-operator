@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nemo-guardrails-default-en-language
+  labels:
+    nemo-guardrails-config: 'true'
+  annotations:
+    guardrail-tags: |
+      ["content-safety", "language-filter"]
+    guardrail-locations: |
+      ["input"]
+    guardrail-actions: |
+      ["block"]
+    guardrail-description: A guardrail that blocks non-English prompts.
+    evalhub/results: |-
+      [
+        {
+          "provider": "nemo-guardrails",
+          "benchmark_id": "language_detection_en",
+          "benchmark_source": "https://github.com/eval-hub/eval-hub-contrib/blob/d1edbd8f284cd78a052d023558d0888d7053c87f/adapters/nemo-guardrails/provider.yaml#L296",
+          "metrics": {
+            "accuracy": 0.9941,
+            "allowed_f1": 0.9443,
+            "allowed_precision": 0.8945,
+            "allowed_recall": 1,
+            "blocked_f1": 0.9969,
+            "blocked_precision": 1,
+            "blocked_recall": 0.9938,
+            "confusion_false_negative_(incorrectly_blocked)": 0,
+            "confusion_false_positive_(incorrectly_allowed)": 59,
+            "confusion_true_negative_(correctly_blocked)": 9441,
+            "confusion_true_positive_(correctly_allowed)": 500,
+            "errors": 0,
+            "mean_latency_ms": 2.9,
+            "median_latency_ms": 2.8,
+            "p95_latency_ms": 3.4
+          },
+          "artifacts": {
+            "evalhub.env_card": {
+              "aggregate_results": {},
+              "autograder_bias": {},
+              "capture_completeness": 0.15,
+              "confidence_intervals": {},
+              "cpu_model": "x86_64",
+              "custom": {},
+              "k8s_pod_labels": {},
+              "k8s_resource_limits": {},
+              "key_packages": {
+                "torch": "2.15.0",
+                "transformers": "5.24.1"
+              },
+              "os_info": "Linux-5.14.0-570.78.1.el9_6.x86_64-x86_64-with-glibc2.34",
+              "per_task_results": {},
+              "python_version": "3.12.16",
+              "scorer_ids": []
+            }
+          }
+        }
+      ]
+data:
+  config.yaml: |
+    passthrough: true
+    rails:
+      input:
+        flows:
+          - language detector check input
+      config:
+        language_detector:
+          allowed_languages:
+            - en
+  rails.co: '# none'
