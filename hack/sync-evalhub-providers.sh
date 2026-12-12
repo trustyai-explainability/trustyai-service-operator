@@ -31,7 +31,6 @@ image_var_override() {
     case "$1" in
         garak)                echo "garak-provider-image" ;;
         garak-kfp)            echo "garak-provider-image" ;;
-        lm_evaluation_harness) echo "lmes-pod-image" ;;
         *)                    echo "evalhub-provider-${2}-image" ;;
     esac
 }
