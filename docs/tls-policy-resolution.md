@@ -117,8 +117,8 @@ not automatically a profile violation.
 
 Source tests check get/list/watch on `config.openshift.io/apiservers` in the
 standalone role, modular operator role, and modular manifest-template role. Rendered
-tests cover base, ODH, RHOAI, ODH-Kueue, MCP guardrails, testing, EvalHub-only, LMES
-and the modular operator default installation. Each rendered installation must have
+tests cover base, ODH, RHOAI, MCP guardrails, testing, EvalHub-only and the
+modular operator default installation. Each rendered installation must have
 both the permissions and a ClusterRoleBinding to a ServiceAccount. These assertions guard the currently
 shipped RBAC layout; they do not establish that OpenShift permissions belong in
 common/non-OCP installs. A separate Recipe 3 migration must move the role/binding

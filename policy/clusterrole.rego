@@ -54,7 +54,8 @@ allowed_api_resources := {
 	["config.openshift.io", "apiservers"],
 
 	# --- networking / routes ---
-	# Per-LMEvalJob execution policy reconciliation and verified legacy cleanup.
+	# Per-instance network policy reconciliation (TAS, EvalHub) and the TLS
+	# termination policies the service controllers own.
 	["networking.k8s.io", "networkpolicies"],
 	["networking.istio.io", "destinationrules"],
 	["networking.istio.io", "virtualservices"],
@@ -92,9 +93,6 @@ allowed_api_resources := {
 	["trustyai.opendatahub.io", "evalhubs/finalizers"],
 	["trustyai.opendatahub.io", "evalhubs/proxy"],
 	["trustyai.opendatahub.io", "evalhubs/status"],
-	["trustyai.opendatahub.io", "lmevaljobs"],
-	["trustyai.opendatahub.io", "lmevaljobs/finalizers"],
-	["trustyai.opendatahub.io", "lmevaljobs/status"],
 	["trustyai.opendatahub.io", "nemoguardrails"],
 	["trustyai.opendatahub.io", "nemoguardrails/finalizers"],
 	["trustyai.opendatahub.io", "nemoguardrails/status"],

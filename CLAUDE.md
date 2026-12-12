@@ -114,8 +114,6 @@ controllers/
   constants/                        # Shared constants
   utils/                            # Shared helpers (namespace detection, etc.)
   metrics/                          # Prometheus metrics
-  dsc/                              # DataScienceCluster integration
-  job_mgr/                          # Job lifecycle management
 config/
   base/                             # Base kustomization (namePrefix, labels, params)
   crd/bases/                        # Generated CRD YAML (from make manifests)

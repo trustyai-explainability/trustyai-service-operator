@@ -78,8 +78,8 @@ all: build
 # GO_TEST_FLAGS are passed to `go test` by the test target. CI pins -p 1 so
 # only one envtest suite (kube-apiserver + etcd + manager) runs at a time:
 # parallel suites oversubscribe the runner's shared vCPUs and stall the
-# apiserver's watch event delivery, which the lmes drift-repair spec depends
-# on (see #1011).
+# apiserver's watch event delivery, which the envtest specs depend on (see
+# #1011).
 GO_TEST_FLAGS ?=
 
 # The help target prints out all targets with their descriptions organized

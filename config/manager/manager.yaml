@@ -50,8 +50,6 @@ spec:
               value: $(kube-rbac-proxy)
             - name: RELATED_IMAGE_ODH_TA_LMES_JOB_IMAGE
               value: $(lmes-pod-image)
-            - name: RELATED_IMAGE_ODH_TA_LMES_DRIVER_IMAGE
-              value: $(lmes-driver-image)
             - name: RELATED_IMAGE_ODH_TRUSTYAI_GARAK_LLS_PROVIDER_DSP_IMAGE
               value: $(garak-provider-image)
             - name: RELATED_IMAGE_ODH_TRUSTYAI_NEMO_GUARDRAILS_SERVER_IMAGE

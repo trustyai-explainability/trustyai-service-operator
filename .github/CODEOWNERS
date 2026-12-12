@@ -15,10 +15,6 @@
 /controllers/tas/ @ruivieira @RobGeada @SudipSinha
 /api/tas/ @ruivieira @RobGeada @SudipSinha
 
-# LMEval
-/controllers/lmes/ @ruivieira
-/api/lmes/ @ruivieira
-
 # NeMo Guardrails
 /controllers/nemo_guardrails/ @RobGeada @m-misiura @christinaexyou
 /api/nemo_guardrails/ @RobGeada @m-misiura @christinaexyou

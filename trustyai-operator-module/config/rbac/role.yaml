@@ -354,7 +354,6 @@ rules:
   - collections
   - evalhubs
   - evaluations
-  - lmevaljobs
   - nemoguardrails
   - providers
   - status-events
@@ -371,7 +370,6 @@ rules:
   - trustyai.opendatahub.io
   resources:
   - evalhubs/finalizers
-  - lmevaljobs/finalizers
   - trustyaiservices/finalizers
   verbs:
   - update
@@ -386,7 +384,6 @@ rules:
   - trustyai.opendatahub.io
   resources:
   - evalhubs/status
-  - lmevaljobs/status
   - trustyaiservices/status
   verbs:
   - get
