@@ -278,14 +278,20 @@ func effectiveEnabledServices(es platformv1alpha1.EnabledServices, mcpMode bool)
 	if mcpMode {
 		return platformv1alpha1.EnabledServices{NemoGuardrails: true}
 	}
-	if es == (platformv1alpha1.EnabledServices{}) {
-		return platformv1alpha1.EnabledServices{
-			TAS:            true,
-			EvalHub:        true,
-			NemoGuardrails: true,
-		}
+	// LMES is a deprecated, inert token: it contributes no service, so an
+	// LMES-only selection is equivalent to an empty selection and both get
+	// the default service set. Resolving the defaults here keeps the
+	// deployment args (enabledServiceNames) and the operand health checks
+	// (buildHealthCheckers) working from the same services instead of
+	// diverging when only LMES is set.
+	if es.TAS || es.EvalHub || es.NemoGuardrails {
+		return es
 	}
-	return es
+	return platformv1alpha1.EnabledServices{
+		TAS:            true,
+		EvalHub:        true,
+		NemoGuardrails: true,
+	}
 }
 
 // persistStatus normalizes conditions before writing status. Older platform
