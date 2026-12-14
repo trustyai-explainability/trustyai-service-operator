@@ -390,7 +390,12 @@ func TestJobFailureReconciler_OOMKill_EmitsEventAndPatchesJob(t *testing.T) {
 	assert.NoError(t, err, "job should be retained after successful failure sync")
 }
 
-func TestJobFailureReconciler_UsesLegacyBenchmarkLabel(t *testing.T) {
+// TestJobFailureReconciler_MissingBenchmarkAnnotation_SkipsPost verifies that the operator does not
+// fall back to the sanitized benchmark_id label when the original EvalHub benchmark ID annotation is missing.
+// A sanitized label is not a trustworthy benchmark identity: the paired EvalHub answers an unrecognised
+// benchmark with a permanent identity-mismatch rejection, so the Job reconciler reports nothing without
+// the annotation. The Kueue reconciler keeps the legacy-label fallback (see TestKueueReconciler_ResolvesBenchmarkID).
+func TestJobFailureReconciler_MissingBenchmarkAnnotation_SkipsPost(t *testing.T) {
 	for _, legacyID := range []string{"arc_easy", ""} {
 		name := "with label"
 		if legacyID == "" {
@@ -404,24 +409,23 @@ func TestJobFailureReconciler_UsesLegacyBenchmarkLabel(t *testing.T) {
 			})
 			job.Annotations = nil
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+			pod := oomKilledAdapterPod(job.Name, job.Namespace, job.UID)
 			eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
-			fc := fake.NewClientBuilder().WithScheme(jobFailureLifecycleScheme(t)).WithObjects(eh, job).Build()
+			fc := fake.NewClientBuilder().WithScheme(jobFailureLifecycleScheme(t)).WithObjects(eh, job, pod).Build()
 			r, rec := buildJobFailureReconciler(fc, job.Namespace)
 
 			ctx := context.Background()
 			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
 			require.NoError(t, err)
 			require.Equal(t, ctrl.Result{}, result)
-			if legacyID == "" {
-				assert.Empty(t, requests)
-				assert.Empty(t, rec.Events)
-				return
-			}
-			require.NotEmpty(t, requests)
-			payload := <-requests
-			require.NotNil(t, payload.BenchmarkStatusEvent)
-			assert.Equal(t, legacyID, payload.BenchmarkStatusEvent.ID)
-			assert.Equal(t, failurePreconditionNonterminal, payload.BenchmarkStatusEvent.Precondition)
+			assert.Empty(t, requests)
+			assert.Empty(t, rec.Events)
+
+			var persisted batchv1.Job
+			require.NoError(t, fc.Get(ctx, client.ObjectKeyFromObject(job), &persisted))
+			assert.Empty(t, persisted.Labels[labelEvaluationPhase])
+			assert.NotContains(t, persisted.Annotations, annotationFailureReported)
+			assert.NotContains(t, persisted.Annotations, annotationFailureRejected)
 		})
 	}
 }

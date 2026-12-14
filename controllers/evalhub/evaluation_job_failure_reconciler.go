@@ -70,7 +70,12 @@ const (
 	// correcting the request metadata or service configuration to retry explicitly.
 	annotationFailureRejected = "trustyai.opendatahub.io/evalhub-failure-rejected"
 	// Preserve known diagnostics independently of a rejected request's identity.
-	annotationFailureDiagnostic            = "trustyai.opendatahub.io/evalhub-failure-diagnostic"
+	annotationFailureDiagnostic = "trustyai.opendatahub.io/evalhub-failure-diagnostic"
+	// A superseded report cannot be applied: EvalHub holds a terminal result for
+	// the evaluation or benchmark, so re-reporting can never succeed. Unlike a
+	// rejection, this outcome is persisted to stop the reconciler re-POSTing the
+	// same failure on every Job update. Clear this annotation to retry explicitly.
+	annotationFailureSuperseded            = "trustyai.opendatahub.io/evalhub-failure-superseded"
 	annotationFailureAccepted              = "trustyai.opendatahub.io/evalhub-failure-accepted"
 	annotationFailureMessage               = "trustyai.opendatahub.io/evalhub-failure-message"
 	annotationFailureReported              = "trustyai.opendatahub.io/evalhub-failure-reported"
@@ -269,7 +274,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !ok || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
-			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) {
+			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) || failureReportSuperseded(newJob) {
 				return false
 			}
 			// Resume accepted-but-unpromoted reports after operator restart:
@@ -288,7 +293,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !okNew || !okOld || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
-			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) {
+			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) || failureReportSuperseded(newJob) {
 				return false
 			}
 			// This reconciler writes annotationFailurePending itself. An update
@@ -314,6 +319,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 // the two Job versions is the in-flight failure marker, request, or associated
 // diagnostic cleanup. Such self-writes must not re-enqueue the Job: every enqueue re-runs
 // detection and repeats the EvalHub POST while the pod still shows the failure.
+// (Superseded cleanups are filtered by the predicate's failureReportSuperseded check before this runs.)
 func onlyFailurePendingAnnotationChanged(oldJob, newJob *batchv1.Job) bool {
 	oldValue, oldHad := oldJob.Annotations[annotationFailurePending]
 	newValue, newHad := newJob.Annotations[annotationFailurePending]
@@ -436,9 +442,13 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		return ctrl.Result{}, nil
 	}
 	// Pod events and informer replays can bypass the Job update predicate.
-	// A permanent rejection must survive those events and operator restarts.
+	// A permanent rejection or a superseded outcome must survive those events and operator restarts.
 	if failureReportRejected(&job) {
 		setJobFailureAction("skip_rejected")
+		return ctrl.Result{}, nil
+	}
+	if failureReportSuperseded(&job) {
+		setJobFailureAction("skip_superseded")
 		return ctrl.Result{}, nil
 	}
 
@@ -464,7 +474,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		// Legacy requests cannot identify which reporter set the phase label.
 		// Discard their stale pending state without claiming operator delivery.
 		if job.Annotations[annotationFailurePending] != "" || report != nil {
-			if err := r.clearFailurePendingAnnotation(ctx, &job, "clear server-handled legacy failure request"); err != nil {
+			if err := r.clearFailurePendingAnnotation(ctx, &job, "clear server-handled legacy failure request", false); err != nil {
 				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 			}
 		}
@@ -485,7 +495,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			// conditional request with its original payload and let EvalHub decide.
 			state, stateErr := fetchEvalHubBenchmarkState(ctx, r.RESTConfig, baseURL, job.Namespace, report.JobID, report.ProviderID, report.BenchmarkID, report.BenchmarkIndex)
 			if errors.Is(stateErr, errEvalHubJobNotFound) || (stateErr == nil && (state == "completed" || state == "cancelled" || state == "canceled")) {
-				if err := r.clearFailurePendingAnnotation(ctx, &job, "clear superseded failure request"); err != nil {
+				if err := r.clearFailurePendingAnnotation(ctx, &job, "clear superseded failure request", true); err != nil {
 					return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 				}
 				return ctrl.Result{}, nil
@@ -539,7 +549,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			// Clean up legacy pending markers that have no saved request.
 			// New unresolved requests are recovered before Pod assessment.
 			if job.Annotations[annotationFailurePending] == "true" {
-				if err := r.clearFailurePendingAnnotation(ctx, &job, "failed to clear stale failure-pending annotation"); err != nil {
+				if err := r.clearFailurePendingAnnotation(ctx, &job, "failed to clear stale failure-pending annotation", false); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
@@ -593,9 +603,13 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			}
 
 			providerID := job.Labels[evalHubProviderIDLabel]
-			benchmarkID := benchmarkIDFromJob(&job)
+			// The original benchmark ID only survives in the annotation. The label
+			// may hold a sanitized value that EvalHub does not recognise, which a
+			// paired server rejects as a permanent identity-mismatch rejection, so
+			// an absent annotation skips the report instead of guessing.
+			benchmarkID := strings.TrimSpace(job.Annotations[evalHubBenchmarkIDAnnotation])
 			if providerID == "" || benchmarkID == "" {
-				log.Info("skip EvalHub POST: missing provider_id label or benchmark_id metadata",
+				log.Info("skip EvalHub POST: missing provider_id label or benchmark_id annotation",
 					append(failureWatcherLogFields(), "action", "skip_missing_label", "job", job.Name, "namespace", job.Namespace)...)
 				setJobFailureAction("skip")
 				return ctrl.Result{}, nil
@@ -670,7 +684,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 				log.Info("EvalHub skipped the failure report",
 					append(failureWatcherLogFields(), "action", "post_events_superseded", "job", job.Name, "evalJobID", report.JobID)...)
 				setJobFailureAction("skip")
-				if err2 := r.clearFailurePendingAnnotation(ctx, &job, "failed to revert failure-pending annotation after superseded report; requeuing cleanup"); err2 != nil {
+				if err2 := r.clearFailurePendingAnnotation(ctx, &job, "failed to revert failure-pending annotation after superseded report; requeuing cleanup", true); err2 != nil {
 					// Keep the saved request so a later reconcile can retry cleanup.
 					return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 				}
@@ -1779,6 +1793,10 @@ func isEvalHubEvaluationJob(job *batchv1.Job) bool {
 
 // benchmarkIDFromJob prefers the original EvalHub benchmark ID. Older Jobs may
 // only carry a label, which can be used when the ID needed no sanitization.
+// Only the Kueue reconciler uses this fallback: its unconditional 409 handling
+// never turns a mismatch into a permanent rejection. The Job reconciler
+// requires the benchmark_id annotation because a sanitized label is not a
+// trustworthy benchmark identity.
 func benchmarkIDFromJob(job *batchv1.Job) string {
 	if id := strings.TrimSpace(job.Annotations[evalHubBenchmarkIDAnnotation]); id != "" {
 		return id
@@ -1814,6 +1832,10 @@ func failureReportRejected(job *batchv1.Job) bool {
 	return job.Annotations[annotationFailureRejected] != ""
 }
 
+func failureReportSuperseded(job *batchv1.Job) bool {
+	return job.Annotations[annotationFailureSuperseded] != ""
+}
+
 // serverAlreadyHandledFailure returns true when the EvalHub server has already set evaluation-phase=Failed
 // on the Job, indicating the server reported the failure via its own event path. Prevents duplicate
 // Events when both the server and operator can detect the same failure.
@@ -1841,11 +1863,20 @@ func acceptedFailureMessage(job *batchv1.Job) string {
 // clearFailurePendingAnnotation removes the in-flight marker and logs when the
 // cleanup patch fails. It also removes the saved request and diagnostic after a
 // confirmed superseding result; unresolved requests remain until their outcome is known.
-func (r *EvalHubEvaluationJobFailureReconciler) clearFailurePendingAnnotation(ctx context.Context, job *batchv1.Job, failureLogMessage string) error {
+// When markSuperseded is set, the report is known to be unapplyable (EvalHub holds a
+// terminal result), so a durable superseded marker is persisted with the same atomic
+// patch to stop the reconciler re-reporting the same failure on every Job update.
+func (r *EvalHubEvaluationJobFailureReconciler) clearFailurePendingAnnotation(ctx context.Context, job *batchv1.Job, failureLogMessage string, markSuperseded bool) error {
 	revert := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	delete(job.Annotations, annotationFailurePending)
 	delete(job.Annotations, annotationFailureRequest)
 	delete(job.Annotations, annotationFailureDiagnostic)
+	if markSuperseded {
+		if job.Annotations == nil {
+			job.Annotations = map[string]string{}
+		}
+		job.Annotations[annotationFailureSuperseded] = "true"
+	}
 	if len(job.Annotations) == 0 {
 		job.Annotations = nil
 	}
