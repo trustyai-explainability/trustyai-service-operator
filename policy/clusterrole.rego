@@ -73,12 +73,11 @@ allowed_api_resources := {
 	# --- kueue ---
 	# localqueues: read-only listing by the EvalHub API service in tenant
 	# namespaces (queue-backed hardware profiles for GET /api/v1/info).
+	# workloads: the EvalHub Kueue-workload reconciler (get;list;watch;patch).
+	# The job-mgr-only grants (resourceflavors, workloadpriorityclasses,
+	# workloads/finalizers, workloads/status) were removed with it.
 	["kueue.x-k8s.io", "localqueues"],
-	["kueue.x-k8s.io", "resourceflavors"],
 	["kueue.x-k8s.io", "workloads"],
-	["kueue.x-k8s.io", "workloads/finalizers"],
-	["kueue.x-k8s.io", "workloads/status"],
-	["kueue.x-k8s.io", "workloadpriorityclasses"],
 
 	# --- infrastructure ---
 	["infrastructure.opendatahub.io", "hardwareprofiles"],
