@@ -21,6 +21,7 @@ resources:
   - collection-document-understanding-v1.yaml
   - collection-evaluate-model-accuracy.yaml
   - collection-fairness-bias-v1.yaml
+  - collection-ibm-clear-agent-tool-analysis.yaml
   - collection-instruction-following-v1.yaml
   - collection-instruction-output-v1.yaml
   - collection-knowledge-reasoning-v1.yaml
