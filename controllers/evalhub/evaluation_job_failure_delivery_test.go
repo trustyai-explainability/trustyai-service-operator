@@ -140,12 +140,28 @@ func TestJobFailureReconciler_ServerHandledCleanupConflictRetries(t *testing.T) 
 	assert.Empty(t, recorder.Events)
 }
 
+func TestConditionalFailureReportResult_AlreadyTerminalRequestIDEcho(t *testing.T) {
+	newResponse := func(body string) *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(body))}
+	}
+	const persistedID = "report-0123456789abcdef0123456789abcdef"
+	matching := `{"outcome":"already_terminal","request_id":"report-0123456789abcdef0123456789abcdef"}`
+	// A matching echo confirms EvalHub applied the replayed report (e.g. the first response was lost).
+	assert.NoError(t, conditionalFailureReportResult(newResponse(matching), persistedID))
+	mismatched := `{"outcome":"already_terminal","request_id":"report-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	assert.ErrorIs(t, conditionalFailureReportResult(newResponse(mismatched), persistedID), errEvalHubReportSuperseded)
+	noEcho := `{"outcome":"already_terminal"}`
+	assert.ErrorIs(t, conditionalFailureReportResult(newResponse(noEcho), persistedID), errEvalHubReportSuperseded)
+	// A legacy request without a persisted request ID can never be confirmed.
+	assert.ErrorIs(t, conditionalFailureReportResult(newResponse(matching), ""), errEvalHubReportSuperseded)
+}
+
 func TestConditionalFailureReportResult_PreservesStructuredError(t *testing.T) {
 	for _, statusCode := range []int{400, 404, 422, 401, 403, 409, 429, 500, 503} {
 		t.Run(fmt.Sprint(statusCode), func(t *testing.T) {
 			body := `{"message_code":"invalid_benchmark","message":"benchmark inspect/docvqa is not part of evaluation","trace":"request-123","ignored":"do-not-copy"}`
 			response := &http.Response{StatusCode: statusCode, Status: fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode)), Body: io.NopCloser(strings.NewReader(body))}
-			err := conditionalFailureReportResult(response)
+			err := conditionalFailureReportResult(response, "")
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "invalid_benchmark")
 			assert.ErrorContains(t, err, "inspect/docvqa")
@@ -173,7 +189,7 @@ func TestConditionalFailureReportResult_UnusableErrorBodyKeepsStatus(t *testing.
 		{name: "unreadable", body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := conditionalFailureReportResult(&http.Response{StatusCode: http.StatusBadRequest, Body: tc.body})
+			err := conditionalFailureReportResult(&http.Response{StatusCode: http.StatusBadRequest, Body: tc.body}, "")
 			assert.ErrorIs(t, err, errEvalHubConditionalReportRejected)
 			assert.EqualError(t, err, errEvalHubConditionalReportRejected.Error()+": HTTP 400")
 		})
@@ -187,7 +203,7 @@ func TestConditionalFailureReportResult_BoundsAndCleansErrorDetails(t *testing.T
 		"trace":        strings.Repeat("T", 200),
 	})
 	require.NoError(t, err)
-	err = conditionalFailureReportResult(&http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(string(body)))})
+	err = conditionalFailureReportResult(&http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(string(body)))}, "")
 	require.ErrorIs(t, err, errEvalHubConditionalReportRejected)
 	assert.ErrorContains(t, err, "line 1")
 	assert.Less(t, len(err.Error()), 900)

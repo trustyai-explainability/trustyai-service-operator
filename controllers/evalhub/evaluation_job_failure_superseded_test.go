@@ -139,3 +139,70 @@ func TestJobFailureReconciler_SupersededPrecheckStopsReposting(t *testing.T) {
 	assert.Equal(t, int32(0), posts.Load())
 	assert.Empty(t, rec.Events)
 }
+
+// TestJobFailureReconciler_ConditionalReportLostResponseRecoversDelivery verifies that a lost
+// response to a conditional failure report can still recover the Job's delivery state: the retried
+// request reuses the stable request ID persisted with the pending request, and EvalHub confirms
+// the original application by echoing that ID on the already_terminal outcome. The Job is then
+// promoted as delivered instead of being marked superseded. A bare already_terminal without the
+// echo cannot confirm delivery and remains superseded (see TestJobFailureReconciler_SupersededOutcomeStopsReposting).
+func TestJobFailureReconciler_ConditionalReportLostResponseRecoversDelivery(t *testing.T) {
+	job := evalHubEvaluationJob("conditional-lost-response", "tenant-ns", map[string]string{
+		evalHubInstanceNameLabel: "evalhub-1", evalHubInstanceNamespaceLabel: "control-ns",
+	})
+	job.Status.Failed = 1
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}
+
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		assert.Equal(t, http.MethodPost, req.Method)
+		var payload statusEventPayload
+		assert.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
+		require.NotNil(t, payload.BenchmarkStatusEvent)
+		switch posts.Add(1) {
+		case 1:
+			// Lost response: hijack and close without answering.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		default:
+			// Replay: EvalHub confirms the redelivery of the original report by echoing its stable request ID.
+			_, _ = fmt.Fprintf(w, `{"outcome":"already_terminal","request_id":%q}`, payload.BenchmarkStatusEvent.RequestID)
+		}
+	}))
+	defer srv.Close()
+	eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
+	fc := fake.NewClientBuilder().WithScheme(jobFailureLifecycleScheme(t)).WithObjects(eh, job).Build()
+
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+
+	// First attempt: the response is lost and the pending request is retained.
+	r, _ := buildJobFailureReconciler(fc, job.Namespace)
+	result, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
+	assert.Equal(t, int32(1), posts.Load())
+	var persisted batchv1.Job
+	require.NoError(t, fc.Get(ctx, req.NamespacedName, &persisted))
+	require.NotEmpty(t, persisted.Annotations[annotationFailureRequest])
+	assert.NotEmpty(t, persisted.Annotations[annotationFailurePending])
+	assert.NotContains(t, persisted.Annotations, annotationFailureAccepted)
+
+	// Restart and reconcile again: the replayed request is confirmed via the request ID echo.
+	r2, rec := buildJobFailureReconciler(fc, job.Namespace)
+	result, err = r2.Reconcile(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{}, result)
+	assert.Equal(t, int32(2), posts.Load())
+	var stored batchv1.Job
+	require.NoError(t, fc.Get(ctx, req.NamespacedName, &stored))
+	assert.Equal(t, "true", stored.Annotations[annotationFailureReported])
+	assert.Equal(t, labelEvaluationPhaseFailed, stored.Labels[labelEvaluationPhase])
+	assert.NotContains(t, stored.Annotations, annotationFailureSuperseded)
+	assert.NotContains(t, stored.Annotations, annotationFailurePending)
+	assert.NotContains(t, stored.Annotations, annotationFailureRequest)
+	assert.Len(t, rec.Events, 1)
+}
