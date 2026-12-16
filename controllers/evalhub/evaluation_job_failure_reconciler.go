@@ -10,6 +10,7 @@ package evalhub
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -70,7 +71,20 @@ const (
 	// correcting the request metadata or service configuration to retry explicitly.
 	annotationFailureRejected = "trustyai.opendatahub.io/evalhub-failure-rejected"
 	// Preserve known diagnostics independently of a rejected request's identity.
-	annotationFailureDiagnostic            = "trustyai.opendatahub.io/evalhub-failure-diagnostic"
+	annotationFailureDiagnostic = "trustyai.opendatahub.io/evalhub-failure-diagnostic"
+	// A superseded report cannot be applied: EvalHub holds a terminal result for
+	// the evaluation or benchmark, so re-reporting can never succeed. Unlike a
+	// rejection, this outcome is persisted to stop the reconciler re-POSTing the
+	// same failure on every Job update. Clear this annotation to retry explicitly.
+	// Clearing the marker retries only an otherwise eligible, unlabelled terminal
+	// Job; a Job retaining the server's Failed phase label remains blocked by the
+	// phase guard in Reconcile. The guard is bypassed only by retry metadata that
+	// accompanies the clearing (a saved diagnostic or a conditional request), or by
+	// a confirmed server acceptance. Clearing the marker alone never overrides the
+	// phase guard, and there is no supported retry operation that overrides it
+	// without removing the server's Failed label; to retry such a Job, restore
+	// retry metadata (or clear the label) instead of only clearing this annotation.
+	annotationFailureSuperseded            = "trustyai.opendatahub.io/evalhub-failure-superseded"
 	annotationFailureAccepted              = "trustyai.opendatahub.io/evalhub-failure-accepted"
 	annotationFailureMessage               = "trustyai.opendatahub.io/evalhub-failure-message"
 	annotationFailureReported              = "trustyai.opendatahub.io/evalhub-failure-reported"
@@ -269,7 +283,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !ok || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
-			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) {
+			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) || failureReportSuperseded(newJob) {
 				return false
 			}
 			// Resume accepted-but-unpromoted reports after operator restart:
@@ -288,7 +302,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !okNew || !okOld || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
-			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) {
+			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) || failureReportSuperseded(newJob) {
 				return false
 			}
 			// This reconciler writes annotationFailurePending itself. An update
@@ -314,6 +328,7 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 // the two Job versions is the in-flight failure marker, request, or associated
 // diagnostic cleanup. Such self-writes must not re-enqueue the Job: every enqueue re-runs
 // detection and repeats the EvalHub POST while the pod still shows the failure.
+// (Superseded cleanups are filtered by the predicate's failureReportSuperseded check before this runs.)
 func onlyFailurePendingAnnotationChanged(oldJob, newJob *batchv1.Job) bool {
 	oldValue, oldHad := oldJob.Annotations[annotationFailurePending]
 	newValue, newHad := newJob.Annotations[annotationFailurePending]
@@ -436,9 +451,13 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		return ctrl.Result{}, nil
 	}
 	// Pod events and informer replays can bypass the Job update predicate.
-	// A permanent rejection must survive those events and operator restarts.
+	// A permanent rejection or a superseded outcome must survive those events and operator restarts.
 	if failureReportRejected(&job) {
 		setJobFailureAction("skip_rejected")
+		return ctrl.Result{}, nil
+	}
+	if failureReportSuperseded(&job) {
+		setJobFailureAction("skip_superseded")
 		return ctrl.Result{}, nil
 	}
 
@@ -464,7 +483,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		// Legacy requests cannot identify which reporter set the phase label.
 		// Discard their stale pending state without claiming operator delivery.
 		if job.Annotations[annotationFailurePending] != "" || report != nil {
-			if err := r.clearFailurePendingAnnotation(ctx, &job, "clear server-handled legacy failure request"); err != nil {
+			if err := r.clearFailurePendingAnnotation(ctx, &job, "clear server-handled legacy failure request", false); err != nil {
 				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 			}
 		}
@@ -482,10 +501,15 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 		baseURL = resolvedURL
 		if report.Precondition == "" {
 			// Retain the existing delivery check for unconditional reports. Retry a
-			// conditional request with its original payload and let EvalHub decide.
+			// conditional request with its original payload — including the stable
+			// request ID — and let EvalHub decide. If the first response to the
+			// conditional POST was lost and EvalHub applied the report, the replay's
+			// already_terminal outcome echoes that request ID, which confirms the
+			// original application and recovers the delivery state; a bare
+			// already_terminal without the echo is not treated as delivered.
 			state, stateErr := fetchEvalHubBenchmarkState(ctx, r.RESTConfig, baseURL, job.Namespace, report.JobID, report.ProviderID, report.BenchmarkID, report.BenchmarkIndex)
 			if errors.Is(stateErr, errEvalHubJobNotFound) || (stateErr == nil && (state == "completed" || state == "cancelled" || state == "canceled")) {
-				if err := r.clearFailurePendingAnnotation(ctx, &job, "clear superseded failure request"); err != nil {
+				if err := r.clearFailurePendingAnnotation(ctx, &job, "clear superseded failure request", true); err != nil {
 					return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 				}
 				return ctrl.Result{}, nil
@@ -539,7 +563,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			// Clean up legacy pending markers that have no saved request.
 			// New unresolved requests are recovered before Pod assessment.
 			if job.Annotations[annotationFailurePending] == "true" {
-				if err := r.clearFailurePendingAnnotation(ctx, &job, "failed to clear stale failure-pending annotation"); err != nil {
+				if err := r.clearFailurePendingAnnotation(ctx, &job, "failed to clear stale failure-pending annotation", false); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
@@ -593,9 +617,13 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			}
 
 			providerID := job.Labels[evalHubProviderIDLabel]
-			benchmarkID := benchmarkIDFromJob(&job)
+			// The original benchmark ID only survives in the annotation. The label
+			// may hold a sanitized value that EvalHub does not recognise, which a
+			// paired server rejects as a permanent identity-mismatch rejection, so
+			// an absent annotation skips the report instead of guessing.
+			benchmarkID := strings.TrimSpace(job.Annotations[evalHubBenchmarkIDAnnotation])
 			if providerID == "" || benchmarkID == "" {
-				log.Info("skip EvalHub POST: missing provider_id label or benchmark_id metadata",
+				log.Info("skip EvalHub POST: missing provider_id label or benchmark_id annotation",
 					append(failureWatcherLogFields(), "action", "skip_missing_label", "job", job.Name, "namespace", job.Namespace)...)
 				setJobFailureAction("skip")
 				return ctrl.Result{}, nil
@@ -605,6 +633,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 			report = &evalHubFailureRequest{
 				JobID: jobID, ProviderID: providerID, BenchmarkID: benchmarkID,
 				BenchmarkIndex: benchmarkIndexFromJob(&job), Message: msg, ExitCode: assessment.exitCode,
+				RequestID: newFailureReportRequestID(),
 			}
 			if diagnostic.Message != "" {
 				report.Precondition = failurePreconditionNonterminal
@@ -670,7 +699,7 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 				log.Info("EvalHub skipped the failure report",
 					append(failureWatcherLogFields(), "action", "post_events_superseded", "job", job.Name, "evalJobID", report.JobID)...)
 				setJobFailureAction("skip")
-				if err2 := r.clearFailurePendingAnnotation(ctx, &job, "failed to revert failure-pending annotation after superseded report; requeuing cleanup"); err2 != nil {
+				if err2 := r.clearFailurePendingAnnotation(ctx, &job, "failed to revert failure-pending annotation after superseded report; requeuing cleanup", true); err2 != nil {
 					// Keep the saved request so a later reconcile can retry cleanup.
 					return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 				}
@@ -808,17 +837,24 @@ func (a *failureAssessment) waitFor(wait time.Duration) {
 // the earliest remaining grace deadline from the same observations.
 func (r *EvalHubEvaluationJobFailureReconciler) assessJobFailure(ctx context.Context, job *batchv1.Job, now time.Time) failureAssessment {
 	log := log.FromContext(ctx)
+	failedCondition := trueJobCondition(job.Status.Conditions, batchv1.JobFailed)
 	list := &corev1.PodList{}
 	if err := r.List(ctx, list, client.InNamespace(job.Namespace), client.MatchingLabels{
 		"batch.kubernetes.io/job-name": job.Name,
 	}); err != nil {
-		return failureAssessment{err: fmt.Errorf("list pods for job %s/%s: %w", job.Namespace, job.Name, err)}
+		assessment := failureAssessment{err: fmt.Errorf("list pods for job %s/%s: %w", job.Namespace, job.Name, err)}
+		// A terminal JobFailed condition confirms the failure even when the Pod list
+		// cannot be read; retain the lookup error for logging only.
+		if failedCondition != nil {
+			assessment.failed = true
+			assessment.message = terminalJobFailureMessage(failedCondition)
+		}
+		return assessment
 	}
 	var assessment failureAssessment
 	var parts []string
 	var firstErr error
 	matchedOwner := 0
-	failedCondition := trueJobCondition(job.Status.Conditions, batchv1.JobFailed)
 	for i := range list.Items {
 		pod := &list.Items[i]
 		ownedByJob := false
@@ -856,8 +892,8 @@ func (r *EvalHubEvaluationJobFailureReconciler) assessJobFailure(ctx context.Con
 		msg, fatal, err = r.podVolumeMountFailureMessage(ctx, pod)
 		if err != nil {
 			// A mount-lookup failure must not discard failures already confirmed
-			// for other pods; keep scanning and surface the error only when no
-			// terminal failure was found.
+			// for other pods; keep scanning. The error is retained for logging; a
+			// terminal JobFailed condition still confirms the failure.
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -872,9 +908,14 @@ func (r *EvalHubEvaluationJobFailureReconciler) assessJobFailure(ctx context.Con
 	assessment.message = strings.Join(parts, "; ")
 	assessment.failed = len(parts) > 0
 	assessment.err = firstErr
-	if !assessment.failed && firstErr == nil && failedCondition != nil {
+	if !assessment.failed && failedCondition != nil {
+		// A terminal JobFailed condition confirms the failure even when a Pod
+		// diagnostic lookup errored; keep the lookup error for logging and prefer
+		// any more specific Pod failure message gathered above.
 		assessment.failed = true
-		assessment.message = terminalJobFailureMessage(failedCondition)
+		if assessment.message == "" {
+			assessment.message = terminalJobFailureMessage(failedCondition)
+		}
 	}
 	return assessment
 }
@@ -1779,6 +1820,11 @@ func isEvalHubEvaluationJob(job *batchv1.Job) bool {
 
 // benchmarkIDFromJob prefers the original EvalHub benchmark ID. Older Jobs may
 // only carry a label, which can be used when the ID needed no sanitization.
+// Only the Kueue reconciler uses this fallback; a report built from it that
+// EvalHub rejects as an identity mismatch (errEvalHubFailureReportRejected) is
+// treated as terminal for the submitted identity, so it is never retried
+// indefinitely. The Job reconciler requires the benchmark_id annotation because
+// a sanitized label is not a trustworthy benchmark identity.
 func benchmarkIDFromJob(job *batchv1.Job) string {
 	if id := strings.TrimSpace(job.Annotations[evalHubBenchmarkIDAnnotation]); id != "" {
 		return id
@@ -1814,6 +1860,10 @@ func failureReportRejected(job *batchv1.Job) bool {
 	return job.Annotations[annotationFailureRejected] != ""
 }
 
+func failureReportSuperseded(job *batchv1.Job) bool {
+	return job.Annotations[annotationFailureSuperseded] != ""
+}
+
 // serverAlreadyHandledFailure returns true when the EvalHub server has already set evaluation-phase=Failed
 // on the Job, indicating the server reported the failure via its own event path. Prevents duplicate
 // Events when both the server and operator can detect the same failure.
@@ -1841,11 +1891,20 @@ func acceptedFailureMessage(job *batchv1.Job) string {
 // clearFailurePendingAnnotation removes the in-flight marker and logs when the
 // cleanup patch fails. It also removes the saved request and diagnostic after a
 // confirmed superseding result; unresolved requests remain until their outcome is known.
-func (r *EvalHubEvaluationJobFailureReconciler) clearFailurePendingAnnotation(ctx context.Context, job *batchv1.Job, failureLogMessage string) error {
+// When markSuperseded is set, the report is known to be unapplyable (EvalHub holds a
+// terminal result), so a durable superseded marker is persisted with the same atomic
+// patch to stop the reconciler re-reporting the same failure on every Job update.
+func (r *EvalHubEvaluationJobFailureReconciler) clearFailurePendingAnnotation(ctx context.Context, job *batchv1.Job, failureLogMessage string, markSuperseded bool) error {
 	revert := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	delete(job.Annotations, annotationFailurePending)
 	delete(job.Annotations, annotationFailureRequest)
 	delete(job.Annotations, annotationFailureDiagnostic)
+	if markSuperseded {
+		if job.Annotations == nil {
+			job.Annotations = map[string]string{}
+		}
+		job.Annotations[annotationFailureSuperseded] = "true"
+	}
 	if len(job.Annotations) == 0 {
 		job.Annotations = nil
 	}
@@ -1869,6 +1928,11 @@ type evalHubFailureRequest struct {
 	ExitCode       int32  `json:"exit_code,omitempty"`
 	Precondition   string `json:"precondition,omitempty"`
 	CompletedAt    string `json:"completed_at,omitempty"`
+	// RequestID is a stable, opaque identifier generated once per report and
+	// persisted with it. Replays reuse it so EvalHub can recognise a redelivery
+	// and confirm the original outcome; an already_terminal outcome echoing this
+	// ID proves this report was applied (see conditionalFailureReportResult).
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // evalHubFailureDiagnostic survives permanent rejection until an explicit retry
@@ -1888,6 +1952,10 @@ type benchmarkStatusEventPayload struct {
 	ErrorMessage   *msgInfoJSON `json:"error_message,omitempty"`
 	CompletedAt    string       `json:"completed_at,omitempty"`
 	Precondition   string       `json:"precondition,omitempty"`
+	// RequestID is the stable identifier of the originating failure report,
+	// echoed back by EvalHub to confirm the original outcome of a replayed
+	// conditional request (see conditionalFailureReportResult).
+	RequestID string `json:"request_id,omitempty"`
 }
 
 type msgInfoJSON struct {
@@ -1967,6 +2035,7 @@ func postEvalHubBenchmarkFailed(ctx context.Context, restCfg *rest.Config, baseU
 			Status:         "failed",
 			CompletedAt:    report.CompletedAt,
 			Precondition:   report.Precondition,
+			RequestID:      report.RequestID,
 			ErrorMessage: &msgInfoJSON{
 				Message:     report.Message,
 				MessageCode: messageCode,
@@ -1992,7 +2061,7 @@ func postEvalHubBenchmarkFailed(ctx context.Context, restCfg *rest.Config, baseU
 	}
 	defer resp.Body.Close()
 	if report.Precondition != "" {
-		return conditionalFailureReportResult(resp)
+		return conditionalFailureReportResult(resp, report.RequestID)
 	}
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusConflict {
@@ -2040,6 +2109,16 @@ func postEvalHubBenchmarkFailed(ctx context.Context, restCfg *rest.Config, baseU
 			default:
 				return fmt.Errorf("%w: EvalHub events returned %s: %s", errEvalHubReportConflictUnknown, resp.Status, body)
 			}
+		} else {
+			// 400/404/422 are permanent client errors: the report (typically a
+			// sanitized benchmark_id label) does not match EvalHub's known benchmark
+			// identity. Surface them as a rejection so callers can stop retrying the
+			// same identity instead of polling forever; other statuses keep their
+			// retryable behavior.
+			switch resp.StatusCode {
+			case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
+				return fmt.Errorf("%w: EvalHub events returned %s", errEvalHubFailureReportRejected, resp.Status)
+			}
 		}
 		return fmt.Errorf("EvalHub events returned %s", resp.Status)
 	}
@@ -2047,7 +2126,10 @@ func postEvalHubBenchmarkFailed(ctx context.Context, restCfg *rest.Config, baseU
 }
 
 // conditionalFailureReportResult confirms delivery only from EvalHub's explicit outcome.
-func conditionalFailureReportResult(resp *http.Response) error {
+// requestID is the stable identifier of the persisted failure report (empty for legacy
+// requests or requests without one); it lets EvalHub confirm the original outcome of a
+// replayed conditional request whose first response was lost.
+func conditionalFailureReportResult(resp *http.Response, requestID string) error {
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
 		return fmt.Errorf("%w: HTTP %d%s", errEvalHubConditionalReportRejected, resp.StatusCode, conditionalFailureResponseDetails(resp))
@@ -2062,7 +2144,8 @@ func conditionalFailureReportResult(resp *http.Response) error {
 			return fmt.Errorf("conditional EvalHub failure outcome exceeds %d bytes", maxOutcomeBytes)
 		}
 		var result struct {
-			Outcome string `json:"outcome"`
+			Outcome   string `json:"outcome"`
+			RequestID string `json:"request_id,omitempty"`
 		}
 		if err := json.Unmarshal(body, &result); err != nil {
 			return fmt.Errorf("decode conditional EvalHub failure outcome: %w", err)
@@ -2071,6 +2154,14 @@ func conditionalFailureReportResult(resp *http.Response) error {
 		case "applied":
 			return nil
 		case "already_terminal":
+			// An already_terminal outcome alone cannot prove this report was
+			// applied: an adapter may have terminated the benchmark without
+			// applying it. Confirm delivery only when EvalHub echoes the stable
+			// request ID of the persisted report, e.g. on a replay whose first
+			// response was lost.
+			if id := strings.TrimSpace(result.RequestID); id != "" && id == strings.TrimSpace(requestID) {
+				return nil
+			}
 			return fmt.Errorf("%w: evaluation or benchmark already terminal", errEvalHubReportSuperseded)
 		default:
 			return fmt.Errorf("unexpected conditional EvalHub failure outcome %q", result.Outcome)
@@ -2113,6 +2204,18 @@ func conditionalFailureResponseDetails(resp *http.Response) string {
 		return ""
 	}
 	return ": " + strings.Join(parts, "; ")
+}
+
+// newFailureReportRequestID returns a stable, opaque identifier for a failure report.
+// It is persisted with the pending request and reused across retries and operator
+// restarts so EvalHub can recognise a redelivery and confirm the original outcome.
+func newFailureReportRequestID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return fmt.Sprintf("report-%x", b[:])
+	}
+	// crypto/rand should never fail; fall back to a time-based unique value.
+	return fmt.Sprintf("report-%d", time.Now().UnixNano())
 }
 
 // evalHubJobBenchmarkState is the per-benchmark status returned by
@@ -2219,6 +2322,13 @@ func fetchEvalHubBenchmarkState(ctx context.Context, restCfg *rest.Config, baseU
 var errEvalHubJobNotFound = errors.New("evalhub job not found")
 
 var errEvalHubConditionalReportRejected = errors.New("conditional EvalHub failure report rejected")
+
+// errEvalHubFailureReportRejected is returned when EvalHub answers an unconditional
+// failure POST with a permanent client error (400/404/422), e.g. because the submitted
+// benchmark identity (often a sanitized label fallback) is not recognised. Like the
+// conditional rejection, this outcome is permanent for the submitted identity; it must
+// not be retried until the benchmark identity is corrected.
+var errEvalHubFailureReportRejected = errors.New("evalhub failure report rejected")
 
 // errEvalHubReportSuperseded indicates that this report cannot be applied.
 // Conditional requests use EvalHub's explicit outcome. Unconditional requests

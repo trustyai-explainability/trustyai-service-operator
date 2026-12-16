@@ -390,7 +390,12 @@ func TestJobFailureReconciler_OOMKill_EmitsEventAndPatchesJob(t *testing.T) {
 	assert.NoError(t, err, "job should be retained after successful failure sync")
 }
 
-func TestJobFailureReconciler_UsesLegacyBenchmarkLabel(t *testing.T) {
+// TestJobFailureReconciler_MissingBenchmarkAnnotation_SkipsPost verifies that the operator does not
+// fall back to the sanitized benchmark_id label when the original EvalHub benchmark ID annotation is missing.
+// A sanitized label is not a trustworthy benchmark identity: the paired EvalHub answers an unrecognised
+// benchmark with a permanent identity-mismatch rejection, so the Job reconciler reports nothing without
+// the annotation. The Kueue reconciler keeps the legacy-label fallback (see TestKueueReconciler_ResolvesBenchmarkID).
+func TestJobFailureReconciler_MissingBenchmarkAnnotation_SkipsPost(t *testing.T) {
 	for _, legacyID := range []string{"arc_easy", ""} {
 		name := "with label"
 		if legacyID == "" {
@@ -404,24 +409,23 @@ func TestJobFailureReconciler_UsesLegacyBenchmarkLabel(t *testing.T) {
 			})
 			job.Annotations = nil
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+			pod := oomKilledAdapterPod(job.Name, job.Namespace, job.UID)
 			eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
-			fc := fake.NewClientBuilder().WithScheme(jobFailureLifecycleScheme(t)).WithObjects(eh, job).Build()
+			fc := fake.NewClientBuilder().WithScheme(jobFailureLifecycleScheme(t)).WithObjects(eh, job, pod).Build()
 			r, rec := buildJobFailureReconciler(fc, job.Namespace)
 
 			ctx := context.Background()
 			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
 			require.NoError(t, err)
 			require.Equal(t, ctrl.Result{}, result)
-			if legacyID == "" {
-				assert.Empty(t, requests)
-				assert.Empty(t, rec.Events)
-				return
-			}
-			require.NotEmpty(t, requests)
-			payload := <-requests
-			require.NotNil(t, payload.BenchmarkStatusEvent)
-			assert.Equal(t, legacyID, payload.BenchmarkStatusEvent.ID)
-			assert.Equal(t, failurePreconditionNonterminal, payload.BenchmarkStatusEvent.Precondition)
+			assert.Empty(t, requests)
+			assert.Empty(t, rec.Events)
+
+			var persisted batchv1.Job
+			require.NoError(t, fc.Get(ctx, client.ObjectKeyFromObject(job), &persisted))
+			assert.Empty(t, persisted.Labels[labelEvaluationPhase])
+			assert.NotContains(t, persisted.Annotations, annotationFailureReported)
+			assert.NotContains(t, persisted.Annotations, annotationFailureRejected)
 		})
 	}
 }
@@ -3042,6 +3046,167 @@ func TestJobFailureReconciler_RetriesConditionalReportWithoutInferringDelivery(t
 			assert.NotContains(t, stored.Annotations, annotationFailureRequest)
 			assert.NotContains(t, stored.Annotations, annotationFailureReported)
 			assert.Empty(t, rec.Events)
+		})
+	}
+}
+
+// TestJobFailureReconciler_PodListError_TerminalConditionConfirmsFailure verifies that a failed Pod
+// list still reports the failure when the Job carries a terminal JobFailed condition (the lookup
+// error is retained for logging), while the failed lookup keeps retrying when no such condition
+// exists. Any more specific Pod failure message is preserved when one was gathered.
+func TestJobFailureReconciler_PodListError_TerminalConditionConfirmsFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		jobName           string
+		terminalCondition bool
+		wantErr           bool
+	}{
+		{name: "terminal condition confirms failure despite pod list error", jobName: "eval-job-pod-list-error-terminal", terminalCondition: true},
+		{name: "no terminal condition keeps retrying the failed lookup", jobName: "eval-job-pod-list-error-retries", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := capturingEvalHubServer(t)
+			sc := jobFailureLifecycleScheme(t)
+			ns := "tenant-ns"
+			job := evalHubEvaluationJob(tc.jobName, ns, map[string]string{
+				evalHubInstanceNameLabel:      "evalhub-1",
+				evalHubInstanceNamespaceLabel: "control-ns",
+			})
+			if tc.terminalCondition {
+				job.Status.Failed = 1
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}
+			}
+			eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
+			fc := fake.NewClientBuilder().WithScheme(sc).WithObjects(eh, job).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if _, ok := list.(*corev1.PodList); ok {
+							return fmt.Errorf("inject pod list failure")
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).Build()
+
+			r, rec := buildJobFailureReconciler(fc, ns)
+			result, err := r.Reconcile(context.Background(), ctrl.Request{
+				NamespacedName: types.NamespacedName{Namespace: ns, Name: job.Name},
+			})
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "detect failure")
+				assert.Zero(t, result)
+				var persisted batchv1.Job
+				require.NoError(t, fc.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: job.Name}, &persisted))
+				assert.NotContains(t, persisted.Annotations, annotationFailureReported)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, ctrl.Result{}, result)
+			var persisted batchv1.Job
+			require.NoError(t, fc.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: job.Name}, &persisted))
+			assert.Equal(t, "true", persisted.Annotations[annotationFailureReported])
+			assert.Equal(t, labelEvaluationPhaseFailed, persisted.Labels[labelEvaluationPhase])
+			assert.Contains(t, persisted.Annotations[annotationEvaluationStatus], "Kubernetes marked the evaluation Job as failed")
+			select {
+			case ev := <-rec.Events:
+				assert.Contains(t, ev, eventReasonEvaluationFailed)
+				assert.Contains(t, ev, "Kubernetes marked the evaluation Job as failed")
+			default:
+				t.Fatal("expected EvaluationFailed event despite the pod list error")
+			}
+		})
+	}
+}
+
+// TestJobFailureReconciler_PodDiagnosticLookupError_TerminalConditionConfirmsFailure verifies that
+// an Event-list failure during the volume-mount diagnostic does not discard a terminal JobFailed
+// condition (the failure is still reported and the lookup error is only logged), while the failed
+// lookup keeps retrying when no such condition exists.
+func TestJobFailureReconciler_PodDiagnosticLookupError_TerminalConditionConfirmsFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		jobName           string
+		terminalCondition bool
+		wantErr           bool
+	}{
+		{name: "terminal condition confirms failure despite diagnostic lookup error", jobName: "eval-job-mount-lookup-terminal", terminalCondition: true},
+		{name: "no terminal condition keeps retrying the failed diagnostic lookup", jobName: "eval-job-mount-lookup-retries", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := capturingEvalHubServer(t)
+			sc := jobFailureLifecycleScheme(t)
+			ns := "tenant-ns"
+			job := evalHubEvaluationJob(tc.jobName, ns, map[string]string{
+				evalHubInstanceNameLabel:      "evalhub-1",
+				evalHubInstanceNamespaceLabel: "control-ns",
+			})
+			if tc.terminalCondition {
+				job.Status.Failed = 1
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}
+			}
+			stuckPod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      tc.jobName + "-pod",
+					Namespace: ns,
+					UID:       types.UID("pod-uid-" + tc.jobName),
+					Labels:    map[string]string{"batch.kubernetes.io/job-name": tc.jobName},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID,
+					}},
+				},
+				Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: initContainerName, Image: "registry.example.com/evalhub/init:latest"}}},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodPending,
+					Conditions: []corev1.PodCondition{{
+						Type:               corev1.PodScheduled,
+						Status:             corev1.ConditionTrue,
+						LastTransitionTime: metav1.NewTime(time.Now().Add(-3 * time.Minute)),
+					}},
+					InitContainerStatuses: []corev1.ContainerStatus{{
+						Name:  initContainerName,
+						State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+					}},
+				},
+			}
+			eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
+
+			fc := fake.NewClientBuilder().WithScheme(sc).WithObjects(eh, job, stuckPod).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if _, ok := list.(*corev1.EventList); ok {
+							return fmt.Errorf("inject event list failure")
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).Build()
+
+			r, rec := buildJobFailureReconciler(fc, ns)
+			result, err := r.Reconcile(context.Background(), ctrl.Request{
+				NamespacedName: types.NamespacedName{Namespace: ns, Name: job.Name},
+			})
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "detect failure")
+				assert.Zero(t, result)
+				var persisted batchv1.Job
+				require.NoError(t, fc.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: job.Name}, &persisted))
+				assert.NotContains(t, persisted.Annotations, annotationFailureReported)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, ctrl.Result{}, result)
+			var persisted batchv1.Job
+			require.NoError(t, fc.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: job.Name}, &persisted))
+			assert.Equal(t, "true", persisted.Annotations[annotationFailureReported])
+			assert.Equal(t, labelEvaluationPhaseFailed, persisted.Labels[labelEvaluationPhase])
+			assert.Contains(t, persisted.Annotations[annotationEvaluationStatus], "Kubernetes marked the evaluation Job as failed")
+			select {
+			case ev := <-rec.Events:
+				assert.Contains(t, ev, eventReasonEvaluationFailed)
+				assert.Contains(t, ev, "Kubernetes marked the evaluation Job as failed")
+			default:
+				t.Fatal("expected EvaluationFailed event despite the diagnostic lookup error")
+			}
 		})
 	}
 }
