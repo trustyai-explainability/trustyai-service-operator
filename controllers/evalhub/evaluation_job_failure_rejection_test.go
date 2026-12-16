@@ -333,6 +333,107 @@ func TestJobFailureReconciler_DiagnosticCleanupDoesNotRequeue(t *testing.T) {
 	assert.True(t, pred.Update(event.UpdateEvent{ObjectOld: job, ObjectNew: changed}), "other changes must still enqueue")
 }
 
+func TestJobFailureReconciler_UnconditionalRejectedReportDoesNotRetry(t *testing.T) {
+	// A pod-only failure detected before the Job carries a Failed condition builds an
+	// unconditional report (no Precondition). A permanent client error on such a
+	// report must persist the rejection and stop requeuing, just like a conditional
+	// rejection, until the marker is explicitly removed.
+	for _, statusCode := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity} {
+		t.Run(fmt.Sprint(statusCode), func(t *testing.T) {
+			requests := make(chan statusEventPayload, 5)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				assert.Equal(t, http.MethodPost, req.Method)
+				var payload statusEventPayload
+				if !assert.NoError(t, json.NewDecoder(req.Body).Decode(&payload)) {
+					http.Error(w, "invalid payload", http.StatusBadRequest)
+					return
+				}
+				requests <- payload
+				if payload.BenchmarkStatusEvent != nil && payload.BenchmarkStatusEvent.ID == "inspect/repaired" {
+					_, _ = fmt.Fprint(w, `{"outcome":"applied"}`)
+					return
+				}
+				w.WriteHeader(statusCode)
+				_, _ = fmt.Fprint(w, `{"message_code":"invalid_benchmark","message":"benchmark selection does not match"}`)
+			}))
+			defer srv.Close()
+			job := evalHubEvaluationJob("unconditional-rejected", "tenant-ns", map[string]string{
+				evalHubInstanceNameLabel: "evalhub-1", evalHubInstanceNamespaceLabel: "control-ns",
+			})
+			pod := fatalWaitingAdapterPod(job.Name, job.Namespace, job.UID)
+			eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
+			fc := fake.NewClientBuilder().WithScheme(jobFailureLifecycleScheme(t)).WithObjects(eh, job, pod).Build()
+			r, recorder := buildJobFailureReconciler(fc, job.Namespace)
+			ctx := context.Background()
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+
+			result, err := r.Reconcile(ctx, req)
+			require.ErrorIs(t, err, errEvalHubFailureReportRejected)
+			require.ErrorIs(t, err, reconcile.TerminalError(nil))
+			assert.Zero(t, result)
+			require.Len(t, requests, 1)
+			first := (<-requests).BenchmarkStatusEvent
+			require.NotNil(t, first)
+			assert.Empty(t, first.Precondition, "a pod-only failure before the Job is terminal must build an unconditional report")
+			assert.Equal(t, "inspect/docvqa", first.ID)
+
+			var stored batchv1.Job
+			require.NoError(t, fc.Get(ctx, req.NamespacedName, &stored))
+			assert.NotContains(t, stored.Annotations, annotationFailurePending)
+			assert.NotContains(t, stored.Annotations, annotationFailureRequest)
+			assert.Contains(t, stored.Annotations[annotationFailureRejected], fmt.Sprintf("HTTP %d", statusCode))
+			assert.Contains(t, stored.Annotations[annotationFailureRejected], "benchmark selection does not match")
+			var diagnostic evalHubFailureDiagnostic
+			require.NoError(t, json.Unmarshal([]byte(stored.Annotations[annotationFailureDiagnostic]), &diagnostic))
+			assert.Contains(t, diagnostic.Message, "CreateContainerConfigError")
+			assert.NotContains(t, stored.Annotations, annotationFailureAccepted)
+			assert.NotContains(t, stored.Annotations, annotationFailureReported)
+			assert.NotContains(t, stored.Labels, labelEvaluationPhase)
+			assert.Empty(t, recorder.Events)
+			assert.False(t, jobUpdatePredicate(r).Create(event.CreateEvent{Object: &stored}))
+
+			// An unrelated label update must not retry a permanently rejected report.
+			old := stored.DeepCopy()
+			stored.Labels["example.com/other-controller"] = "updated"
+			require.NoError(t, fc.Update(ctx, &stored))
+			assert.False(t, jobUpdatePredicate(r).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: &stored}))
+			// Restart and Pod-triggered reconciles bypass the Job predicate.
+			restarted, recorder := buildJobFailureReconciler(fc, job.Namespace)
+			result, err = restarted.Reconcile(ctx, req)
+			assert.NoError(t, err)
+			assert.Zero(t, result)
+			assert.Empty(t, requests)
+			assert.Empty(t, recorder.Events)
+
+			// Removing the rejection marker is the explicit retry. The predicate must
+			// enqueue even though the Job is nonterminal: without a pending request
+			// and without a terminal condition it would not re-enqueue on its own.
+			require.NoError(t, fc.Get(ctx, req.NamespacedName, &stored))
+			old = stored.DeepCopy()
+			delete(stored.Annotations, annotationFailureRejected)
+			stored.Annotations[evalHubBenchmarkIDAnnotation] = "inspect/repaired"
+			require.NoError(t, fc.Update(ctx, &stored))
+			assert.True(t, jobUpdatePredicate(restarted).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: &stored}))
+			result, err = restarted.Reconcile(ctx, req)
+			require.NoError(t, err)
+			assert.Zero(t, result)
+			require.Len(t, requests, 1)
+			second := (<-requests).BenchmarkStatusEvent
+			assert.Equal(t, "inspect/repaired", second.ID)
+			assert.Equal(t, failurePreconditionNonterminal, second.Precondition, "an explicit retry carries the saved diagnostic as its precondition")
+			require.NotNil(t, second.ErrorMessage)
+			assert.Equal(t, first.ErrorMessage.Message, second.ErrorMessage.Message)
+			assert.Empty(t, second.CompletedAt)
+			require.NoError(t, fc.Get(ctx, req.NamespacedName, &stored))
+			assert.NotContains(t, stored.Annotations, annotationFailureRejected)
+			assert.NotContains(t, stored.Annotations, annotationFailureDiagnostic)
+			assert.Equal(t, "true", stored.Annotations[annotationFailureReported])
+			assert.Equal(t, labelEvaluationPhaseFailed, stored.Labels[labelEvaluationPhase])
+			assert.Len(t, recorder.Events, 1)
+		})
+	}
+}
+
 func TestJobFailureReconciler_InvalidRejectedDiagnosticDoesNotReport(t *testing.T) {
 	for _, raw := range []string{"{", `{"exit_code":137}`} {
 		t.Run(raw, func(t *testing.T) {

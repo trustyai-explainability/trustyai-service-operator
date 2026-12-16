@@ -302,6 +302,14 @@ func jobUpdatePredicate(r *EvalHubEvaluationJobFailureReconciler) predicate.Pred
 			if !okNew || !okOld || !r.tenantNS.IsTenant(newJob.Namespace) {
 				return false
 			}
+			// Removing the rejection marker is the documented explicit retry. A
+			// rejected Job usually carries no pending request and no terminal
+			// condition, so admit the marker-removal update; otherwise the Job
+			// would never re-enqueue on its own.
+			if oldJob.Annotations[annotationFailureRejected] != "" && newJob.Annotations[annotationFailureRejected] == "" &&
+				isEvalHubEvaluationJob(newJob) && !failureAlreadyReported(newJob) && !failureReportSuperseded(newJob) {
+				return true
+			}
 			if !isEvalHubEvaluationJob(newJob) || failureAlreadyReported(newJob) || failureReportRejected(newJob) || failureReportSuperseded(newJob) {
 				return false
 			}
@@ -666,7 +674,10 @@ func (r *EvalHubEvaluationJobFailureReconciler) Reconcile(ctx context.Context, r
 
 		if err := postEvalHubBenchmarkFailed(ctx, r.RESTConfig, baseURL, job.Namespace, *report, ""); err != nil {
 			switch {
-			case errors.Is(err, errEvalHubConditionalReportRejected):
+			// A conditional or unconditional rejection is permanent for the
+			// submitted identity. Persist it the same way: clear the pending
+			// request, record the rejection and diagnostics, and stop requeuing.
+			case errors.Is(err, errEvalHubConditionalReportRejected), errors.Is(err, errEvalHubFailureReportRejected):
 				setJobFailureAction("post_rejected")
 				diagnosticJSON, encodeErr := json.Marshal(evalHubFailureDiagnostic{
 					Message: report.Message, ExitCode: report.ExitCode, CompletedAt: report.CompletedAt,
@@ -2114,10 +2125,11 @@ func postEvalHubBenchmarkFailed(ctx context.Context, restCfg *rest.Config, baseU
 			// sanitized benchmark_id label) does not match EvalHub's known benchmark
 			// identity. Surface them as a rejection so callers can stop retrying the
 			// same identity instead of polling forever; other statuses keep their
-			// retryable behavior.
+			// retryable behavior. Keep the server's diagnostic on the rejection so
+			// the persisted marker names the rejected identity.
 			switch resp.StatusCode {
 			case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
-				return fmt.Errorf("%w: EvalHub events returned %s", errEvalHubFailureReportRejected, resp.Status)
+				return fmt.Errorf("%w: HTTP %d%s", errEvalHubFailureReportRejected, resp.StatusCode, conditionalFailureResponseDetails(resp))
 			}
 		}
 		return fmt.Errorf("EvalHub events returned %s", resp.Status)
