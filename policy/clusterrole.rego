@@ -15,7 +15,6 @@ allowed_api_resources := {
 	["", "persistentvolumeclaims"],
 	["", "persistentvolumes"],
 	["", "pods"],
-	["", "pods/exec"],
 	["", "pods/log"],
 	["", "secrets"],
 	["", "serviceaccounts"],
