@@ -17,8 +17,8 @@ var tasTLSEnvNames = map[string]bool{
 	"TLS_POLICY": true, "TLS_REQUIRED": true, "TLS_CERT_FILE": true,
 	"TLS_KEY_FILE": true, "TLS_MIN_VERSION": true, "TLS_CIPHERS": true,
 	"TLS_CURVES": true, "HTTP_PORT": true, "HEALTH_PORT": true,
-	// SSL_PORT is unused by sidecars but required so Hypercorn enables
-	// insecure_bind on HTTP_PORT when cert files are present.
+	// SSL_PORT may linger on Deployments that previously mounted serving
+	// certs; keep it in the owned set so upgrades strip it when absent.
 	"SSL_PORT": true,
 }
 
@@ -110,8 +110,9 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 	return nil
 }
 
-// ensureInternalCertMount keeps the internal Service certificate mount in place
-// for Hypercorn's HTTP_PORT bind without reordering mounts on every reconcile.
+// ensureInternalCertMount strips a leftover app-container mount of the
+// internal Service certificate. Sidecars own that secret; the Python app
+// stays in plaintext mode with unmounted TLS_* paths.
 func ensureInternalCertMount(app, wantedApp *corev1.Container, currentName, desiredName string) {
 	var wanted *corev1.VolumeMount
 	for i := range wantedApp.VolumeMounts {

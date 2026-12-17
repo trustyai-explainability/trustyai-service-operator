@@ -366,11 +366,11 @@ manifest-gen: kustomize ## Generate deployment manifests. Usage: make manifest-g
 	@mkdir -p release
 	@if [ -z "$(OVERLAY)" ]; then \
 		echo "Building from config/overlays/testing..."; \
-		$(KUSTOMIZE) build config/overlays/testing | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | sed "s|quay.io/trustyai/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g" > release/trustyai_bundle.yaml; \
+		$(KUSTOMIZE) build config/overlays/testing | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | sed "s|quay.io/trustyai/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:odh-stable|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g" > release/trustyai_bundle.yaml; \
 		echo "✓ Release manifest generated at release/trustyai_bundle.yaml"; \
 	else \
 		echo "Building from config/overlays/$(OVERLAY)..."; \
-		$(KUSTOMIZE) build config/overlays/$(OVERLAY) | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | sed "s|quay.io/trustyai/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g" > release/trustyai_$(OVERLAY)_bundle.yaml; \
+		$(KUSTOMIZE) build config/overlays/$(OVERLAY) | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | sed "s|quay.io/trustyai/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:odh-stable|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g" > release/trustyai_$(OVERLAY)_bundle.yaml; \
 		echo "✓ Release manifest generated at release/trustyai_$(OVERLAY)_bundle.yaml"; \
 	fi
 	@echo "  Namespace: $(NAMESPACE)"

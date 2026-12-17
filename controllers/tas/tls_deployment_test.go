@@ -73,20 +73,19 @@ func TestTASTLSDeploymentUpgradeAndPolicyRefresh(t *testing.T) {
 			for _, e := range app.Env {
 				env[e.Name] = e.Value
 			}
-			if env["KEEP_ALIVE"] != "99" || env["TLS_REQUIRED"] != "false" || env["TLS_POLICY"] != "system" || env["TLS_CURVES"] != "" || env["TLS_CERT_FILE"] != "/etc/tls/internal/tls.crt" || env["TLS_KEY_FILE"] != "/etc/tls/internal/tls.key" || env["SSL_PORT"] != "8444" || env["HTTP_PORT"] != "8081" {
+			if env["KEEP_ALIVE"] != "99" || env["TLS_REQUIRED"] != "false" || env["TLS_POLICY"] != "system" || env["TLS_CURVES"] != "" || env["TLS_CERT_FILE"] != "/var/run/trustyai/no-native-tls/tls.crt" || env["TLS_KEY_FILE"] != "/var/run/trustyai/no-native-tls/tls.key" || env["HTTP_PORT"] != "8081" || env["HEALTH_PORT"] != "8080" {
 				t.Fatalf("wrong application policy: %#v", env)
 			}
-			hasInternalMount := false
+			if _, ok := env["SSL_PORT"]; ok {
+				t.Fatal("SSL_PORT must be stripped; sidecars terminate TLS")
+			}
 			for _, mount := range app.VolumeMounts {
-				if mount.Name == owner.Name+"-internal" && mount.MountPath == "/etc/tls/internal" && mount.ReadOnly {
-					hasInternalMount = true
+				if mount.Name == owner.Name+"-internal" || mount.MountPath == "/etc/tls/internal" {
+					t.Fatal("application must not mount the internal Service certificate")
 				}
 			}
-			if !hasInternalMount {
-				t.Fatal("application must mount internal Service certificate for Hypercorn bind")
-			}
-			if app.ReadinessProbe == nil || app.ReadinessProbe.Exec == nil || !slices.Contains(app.ReadinessProbe.Exec.Command, "http://127.0.0.1:8081/q/health/ready") {
-				t.Fatalf("expected loopback exec readiness probe, got %#v", app.ReadinessProbe)
+			if app.ReadinessProbe == nil || app.ReadinessProbe.HTTPGet == nil || app.ReadinessProbe.HTTPGet.Port.IntVal != 8080 || app.ReadinessProbe.HTTPGet.Path != "/q/health/ready" {
+				t.Fatalf("expected httpGet readiness probe on :8080, got %#v", app.ReadinessProbe)
 			}
 			if len(current.Spec.Template.Spec.Containers) != 3 {
 				t.Fatal("missing internal terminator")

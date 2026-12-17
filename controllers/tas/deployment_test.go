@@ -994,20 +994,17 @@ var _ = Describe("TrustyAI operator", func() {
 			}
 			Expect(env).To(HaveKey("TLS_POLICY"))
 			Expect(env).To(HaveKeyWithValue("HTTP_PORT", "8081"))
-			Expect(env).To(HaveKeyWithValue("SSL_PORT", "8444"))
-			Expect(env).To(HaveKeyWithValue("TLS_CERT_FILE", "/etc/tls/internal/tls.crt"))
-			Expect(env).To(HaveKeyWithValue("TLS_KEY_FILE", "/etc/tls/internal/tls.key"))
-			hasInternalMount := false
+			Expect(env).To(HaveKeyWithValue("HEALTH_PORT", "8080"))
+			Expect(env).NotTo(HaveKey("SSL_PORT"))
+			Expect(env).To(HaveKeyWithValue("TLS_CERT_FILE", "/var/run/trustyai/no-native-tls/tls.crt"))
+			Expect(env).To(HaveKeyWithValue("TLS_KEY_FILE", "/var/run/trustyai/no-native-tls/tls.key"))
 			for _, m := range app.VolumeMounts {
-				if m.Name == instance.Name+"-internal" && m.MountPath == "/etc/tls/internal" {
-					Expect(m.ReadOnly).To(BeTrue())
-					hasInternalMount = true
-				}
+				Expect(m.MountPath).ToNot(Equal("/etc/tls/internal"), "native serving-key mount must be gone")
 			}
-			Expect(hasInternalMount).To(BeTrue(), "app must mount internal Service cert so Hypercorn binds HTTP_PORT")
 			Expect(app.ReadinessProbe).ToNot(BeNil())
-			Expect(app.ReadinessProbe.Exec).ToNot(BeNil())
-			Expect(app.ReadinessProbe.Exec.Command).To(ContainElement("http://127.0.0.1:8081/q/health/ready"))
+			Expect(app.ReadinessProbe.HTTPGet).ToNot(BeNil())
+			Expect(app.ReadinessProbe.HTTPGet.Port.IntVal).To(Equal(int32(8080)))
+			Expect(app.ReadinessProbe.HTTPGet.Path).To(Equal("/q/health/ready"))
 		}
 
 		It("converges a 3.5 Deployment to the resolved images and topology, then stays stable", func() {

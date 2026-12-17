@@ -46,24 +46,20 @@ spec:
         - name: trustyai-service
           image: {{ .ServiceImage }}
           env:
-            # Sidecars terminate Service TLS (8443/4443). The Python image only
-            # honors insecure_bind (127.0.0.1:HTTP_PORT) when cert files exist;
-            # without them Hypercorn falls back to 127.0.0.1:8000 and kubelet
-            # probes on :8080 CrashLoop the container. Mount the internal
-            # Service cert and bind native HTTPS on an unused port so HTTP_PORT
-            # stays reachable for the proxies.
+            # Sidecars terminate Service TLS (8443/4443). Point TLS_* at paths
+            # that are not mounted so the Python image stays in plaintext mode:
+            # it binds 127.0.0.1:HTTP_PORT for kube-rbac-proxy and 0.0.0.0:HEALTH_PORT
+            # for kubelet probes. Real certs are not required for that layout.
             - name: TLS_POLICY
               value: system
             - name: TLS_REQUIRED
               value: "false"
             - name: TLS_CERT_FILE
-              value: /etc/tls/internal/tls.crt
+              value: /var/run/trustyai/no-native-tls/tls.crt
             - name: TLS_KEY_FILE
-              value: /etc/tls/internal/tls.key
+              value: /var/run/trustyai/no-native-tls/tls.key
             - name: HTTP_PORT
               value: "8081"
-            - name: SSL_PORT
-              value: "8444"
             - name: HEALTH_PORT
               value: "8080"
             - name: SERVICE_STORAGE_FORMAT
@@ -149,32 +145,33 @@ spec:
             {{ end }}
           {{ if .Instance.IsMigration }}
           # Allow up to 30 minutes for migration before liveness takes over.
-          # Exec against loopback HTTP_PORT: the app binds 127.0.0.1 only.
+          # HEALTH_PORT is on 0.0.0.0 so kubelet httpGet works without app certs.
           startupProbe:
-            exec:
-              command: ["curl", "-sf", "http://127.0.0.1:8081/q/health/live"]
+            httpGet:
+              path: /q/health/live
+              port: 8080
             periodSeconds: 10
             timeoutSeconds: 2
             failureThreshold: 180
           {{ end }}
-          # HTTP is loopback-only (kube-rbac-proxy upstream); kubelet httpGet
-          # to the pod IP cannot reach it. Probe via exec on 127.0.0.1:8081.
+          # Probe the dedicated health listener (0.0.0.0:HEALTH_PORT). The API
+          # plaintext listener stays loopback-only for kube-rbac-proxy.
           readinessProbe:
-            exec:
-              command: ["curl", "-sf", "http://127.0.0.1:8081/q/health/ready"]
+            httpGet:
+              path: /q/health/ready
+              port: 8080
             initialDelaySeconds: 10
             periodSeconds: 5
             timeoutSeconds: 2
           livenessProbe:
-            exec:
-              command: ["curl", "-sf", "http://127.0.0.1:8081/q/health/live"]
+            httpGet:
+              path: /q/health/live
+              port: 8080
             initialDelaySeconds: 10
             periodSeconds: 5
             timeoutSeconds: 2
+          {{ if or (eq .Instance.Spec.Storage.Format "PVC") (.Instance.IsMigration) (.UseDBTLSCerts) }}
           volumeMounts:
-            - name: {{ .Instance.Name }}-internal
-              mountPath: /etc/tls/internal
-              readOnly: true
             {{ if or (eq .Instance.Spec.Storage.Format "PVC") (.Instance.IsMigration) }}
             - name: {{ .VolumeMountName }}
               mountPath: {{ .Instance.Spec.Storage.Folder }}
@@ -185,6 +182,7 @@ spec:
               mountPath: /etc/tls/db
               readOnly: true
             {{ end }}
+          {{ end }}
         - name: kube-rbac-proxy
           image: {{ .KubeRBACProxyImage }}
           args:
@@ -251,8 +249,7 @@ spec:
           image: {{ .KubeRBACProxyImage }}
           args:
             - --secure-listen-address=0.0.0.0:4443
-            # Same loopback HTTP listener as kube-rbac-proxy; the Python image
-            # no longer serves a separate health app on :8080.
+            # Same loopback API listener as kube-rbac-proxy (HTTP_PORT).
             - --upstream=http://127.0.0.1:8081/
             - --config-file=/etc/kube-rbac-proxy/config.yaml
             - --ignore-paths=/,/consumer/kserve/v2,/q/health/live,/q/health/ready
