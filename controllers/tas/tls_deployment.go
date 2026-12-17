@@ -69,27 +69,19 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 		}
 	}
 	app.Env = envs
-	app.ReadinessProbe = wantedApp.ReadinessProbe.DeepCopy()
-	app.LivenessProbe = wantedApp.LivenessProbe.DeepCopy()
-	if wantedApp.StartupProbe != nil {
+	// Only replace probes when they differ so a no-op reconcile does not churn.
+	if !apiequality.Semantic.DeepEqual(app.ReadinessProbe, wantedApp.ReadinessProbe) {
+		app.ReadinessProbe = wantedApp.ReadinessProbe.DeepCopy()
+	}
+	if !apiequality.Semantic.DeepEqual(app.LivenessProbe, wantedApp.LivenessProbe) {
+		app.LivenessProbe = wantedApp.LivenessProbe.DeepCopy()
+	}
+	if wantedApp.StartupProbe != nil && !apiequality.Semantic.DeepEqual(app.StartupProbe, wantedApp.StartupProbe) {
 		app.StartupProbe = wantedApp.StartupProbe.DeepCopy()
+	} else if wantedApp.StartupProbe == nil && app.StartupProbe != nil {
+		app.StartupProbe = nil
 	}
-	// Ensure the internal Service certificate is mounted so Hypercorn binds
-	// HTTP_PORT; strip any stale duplicate mounts first.
-	mounts := make([]corev1.VolumeMount, 0, len(app.VolumeMounts)+1)
-	for _, mount := range app.VolumeMounts {
-		if mount.Name == current.Name+"-internal" || mount.MountPath == "/etc/tls/internal" {
-			continue
-		}
-		mounts = append(mounts, mount)
-	}
-	for _, mount := range wantedApp.VolumeMounts {
-		if mount.Name == desired.Name+"-internal" && mount.MountPath == "/etc/tls/internal" {
-			mounts = append(mounts, mount)
-			break
-		}
-	}
-	app.VolumeMounts = mounts
+	ensureInternalCertMount(app, wantedApp, current.Name, desired.Name)
 
 	for _, desiredProxy := range desired.Spec.Template.Spec.Containers {
 		if desiredProxy.Name != KubeRBACProxyName && desiredProxy.Name != "internal-tls-proxy" {
@@ -116,4 +108,39 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 		}
 	}
 	return nil
+}
+
+// ensureInternalCertMount keeps the internal Service certificate mount in place
+// for Hypercorn's HTTP_PORT bind without reordering mounts on every reconcile.
+func ensureInternalCertMount(app, wantedApp *corev1.Container, currentName, desiredName string) {
+	var wanted *corev1.VolumeMount
+	for i := range wantedApp.VolumeMounts {
+		m := &wantedApp.VolumeMounts[i]
+		if m.Name == desiredName+"-internal" && m.MountPath == "/etc/tls/internal" {
+			wanted = m
+			break
+		}
+	}
+	if wanted == nil {
+		mounts := app.VolumeMounts[:0]
+		for _, mount := range app.VolumeMounts {
+			if mount.Name == currentName+"-internal" || mount.MountPath == "/etc/tls/internal" {
+				continue
+			}
+			mounts = append(mounts, mount)
+		}
+		app.VolumeMounts = mounts
+		return
+	}
+
+	for i := range app.VolumeMounts {
+		m := &app.VolumeMounts[i]
+		if m.Name == currentName+"-internal" || m.MountPath == "/etc/tls/internal" {
+			if m.Name != wanted.Name || m.MountPath != wanted.MountPath || m.ReadOnly != wanted.ReadOnly {
+				*m = *wanted.DeepCopy()
+			}
+			return
+		}
+	}
+	app.VolumeMounts = append(app.VolumeMounts, *wanted.DeepCopy())
 }

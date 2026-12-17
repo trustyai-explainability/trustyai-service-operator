@@ -926,8 +926,8 @@ var _ = Describe("TrustyAI operator", func() {
 
 		// release35 shapes a current render like a Deployment written by the 3.5
 		// operator: Java and proxy images from the old release, no internal TLS
-		// proxy, old proxy flags, no TLS/port env, the native serving-key mount and
-		// no record of the images it was rendered from.
+		// proxy, old proxy flags, no TLS/port env, the native serving-key mount,
+		// and no record of the images it was rendered from.
 		release35 := func(instance *trustyaiopendatahubiov1.TrustyAIService, caBundle CustomCertificatesBundle) *appsv1.Deployment {
 			d, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
 			Expect(err).ToNot(HaveOccurred())
@@ -944,7 +944,18 @@ var _ = Describe("TrustyAI operator", func() {
 						}
 					}
 					c.Env = env
-					c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: instance.Name + "-internal", MountPath: "/etc/tls/internal"})
+					// 3.5 mounted the internal serving key; keep a single mount
+					// (createDeploymentObject may already include it).
+					hasInternalMount := false
+					for _, m := range c.VolumeMounts {
+						if m.Name == instance.Name+"-internal" || m.MountPath == "/etc/tls/internal" {
+							hasInternalMount = true
+							break
+						}
+					}
+					if !hasInternalMount {
+						c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: instance.Name + "-internal", MountPath: "/etc/tls/internal"})
+					}
 					containers = append(containers, c)
 				case KubeRBACProxyName:
 					c.Image = oldProxyImage
@@ -976,15 +987,27 @@ var _ = Describe("TrustyAI operator", func() {
 			Expect(got[KubeRBACProxyName]).To(Equal(testKubeRBACProxyImage))
 			Expect(got["internal-tls-proxy"]).To(Equal(testKubeRBACProxyImage))
 			Expect(d.Annotations[renderedImagesAnnotation]).To(Equal(renderedImages(testTrustAIServiceImage, testKubeRBACProxyImage)))
+			app := serviceContainer(d)
 			env := map[string]string{}
-			for _, e := range serviceContainer(d).Env {
+			for _, e := range app.Env {
 				env[e.Name] = e.Value
 			}
 			Expect(env).To(HaveKey("TLS_POLICY"))
-			Expect(env).To(HaveKey("HTTP_PORT"))
-			for _, m := range serviceContainer(d).VolumeMounts {
-				Expect(m.MountPath).ToNot(Equal("/etc/tls/internal"), "native serving-key mount must be gone")
+			Expect(env).To(HaveKeyWithValue("HTTP_PORT", "8081"))
+			Expect(env).To(HaveKeyWithValue("SSL_PORT", "8444"))
+			Expect(env).To(HaveKeyWithValue("TLS_CERT_FILE", "/etc/tls/internal/tls.crt"))
+			Expect(env).To(HaveKeyWithValue("TLS_KEY_FILE", "/etc/tls/internal/tls.key"))
+			hasInternalMount := false
+			for _, m := range app.VolumeMounts {
+				if m.Name == instance.Name+"-internal" && m.MountPath == "/etc/tls/internal" {
+					Expect(m.ReadOnly).To(BeTrue())
+					hasInternalMount = true
+				}
 			}
+			Expect(hasInternalMount).To(BeTrue(), "app must mount internal Service cert so Hypercorn binds HTTP_PORT")
+			Expect(app.ReadinessProbe).ToNot(BeNil())
+			Expect(app.ReadinessProbe.Exec).ToNot(BeNil())
+			Expect(app.ReadinessProbe.Exec.Command).To(ContainElement("http://127.0.0.1:8081/q/health/ready"))
 		}
 
 		It("converges a 3.5 Deployment to the resolved images and topology, then stays stable", func() {
