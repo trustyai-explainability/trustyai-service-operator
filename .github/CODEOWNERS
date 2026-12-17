@@ -3,26 +3,5 @@
 # The last matching pattern takes precedence.
 # See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
-# Global fallback — core maintainers review everything not matched below
-* @ruivieira @RobGeada @ABeltramo
-
-# CI/CD and repository configuration
-/.github/ @ruivieira @RobGeada @ABeltramo
-/Makefile @ruivieira @RobGeada @ABeltramo
-/config/ @ruivieira @RobGeada @ABeltramo
-
-# TrustyAI Service (TAS)
-/controllers/tas/ @ruivieira @RobGeada @SudipSinha
-/api/tas/ @ruivieira @RobGeada @SudipSinha
-
-# LMEval
-/controllers/lmes/ @ruivieira
-/api/lmes/ @ruivieira
-
-# NeMo Guardrails
-/controllers/nemo_guardrails/ @RobGeada @m-misiura @christinaexyou
-/api/nemo_guardrails/ @RobGeada @m-misiura @christinaexyou
-
-# EvalHub
-/controllers/evalhub/ @ruivieira @julpayne
-/api/evalhub/ @ruivieira @julpayne
+# Global rule — any member of the developers team can approve
+* @trustyai-explainability/developers
