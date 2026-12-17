@@ -54,8 +54,8 @@ data:
         image: $(evalhub-provider-lm-evaluation-harness-image)
         image_pull_policy: always
         entrypoint:
-        - /opt/app-root/bin/python
-        - /opt/app-root/src/main.py
+        - python
+        - main.py
         cpu_request: 100m
         memory_request: 128Mi
         cpu_limit: 500m
