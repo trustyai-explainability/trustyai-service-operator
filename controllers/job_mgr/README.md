@@ -87,7 +87,7 @@ When Job Manager is an enabled service LMevalJob requires `kueue.x-k8s.io/queue-
       lmes-pod-image: quay.io/trustyai/ta-lmes-job:latest
       oauthProxyImage: quay.io/openshift/origin-oauth-proxy:4.14.0
       trustyaiOperatorImage: quay.io/trustyai/trustyai-service-operator:latest
-      trustyaiServiceImage: quay.io/trustyai/trustyai-service:latest
+      trustyaiServiceImage: quay.io/trustyai/odh-trustyai-service-py:latest
     EOF
     ```
     Start the controller locally:

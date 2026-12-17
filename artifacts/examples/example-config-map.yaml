@@ -3,5 +3,5 @@ kind: ConfigMap
 metadata:
   name: trustyai-service-operator-config
 data:
-  trustyaiServiceImage: "quay.io/trustyai/trustyai-service:latest"
+  trustyaiServiceImage: "quay.io/trustyai/odh-trustyai-service-py:latest"
   evalHubImage: "quay.io/ruimvieira/eval-hub:latest"  # example image
