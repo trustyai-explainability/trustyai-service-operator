@@ -13,13 +13,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var tasTLSEnvNames = map[string]bool{
+// ownedAppEnvNames are application-container env vars the TLS/topology
+// patch converges on existing Deployments without a full re-render.
+// SERVICE_METRICS_SCHEDULE is included so a duration-form value such as
+// "5s" (from an older operator) is rewritten to integer seconds for Python.
+var ownedAppEnvNames = map[string]bool{
 	"TLS_POLICY": true, "TLS_REQUIRED": true, "TLS_CERT_FILE": true,
 	"TLS_KEY_FILE": true, "TLS_MIN_VERSION": true, "TLS_CIPHERS": true,
 	"TLS_CURVES": true, "HTTP_PORT": true, "HEALTH_PORT": true,
 	// SSL_PORT may linger on Deployments that previously mounted serving
 	// certs; keep it in the owned set so upgrades strip it when absent.
-	"SSL_PORT": true,
+	"SSL_PORT":                 true,
+	"SERVICE_METRICS_SCHEDULE": true,
 }
 
 // ensureTASTLSDeployment upgrades old native-TLS pods and refreshes both proxies
@@ -46,14 +51,14 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 	}
 	wanted := map[string]corev1.EnvVar{}
 	for _, env := range wantedApp.Env {
-		if tasTLSEnvNames[env.Name] {
+		if ownedAppEnvNames[env.Name] {
 			wanted[env.Name] = env
 		}
 	}
 	seen := map[string]bool{}
 	envs := make([]corev1.EnvVar, 0, len(app.Env))
 	for _, env := range app.Env {
-		if !tasTLSEnvNames[env.Name] {
+		if !ownedAppEnvNames[env.Name] {
 			envs = append(envs, env)
 			continue
 		}
@@ -63,7 +68,7 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 		}
 	}
 	for _, env := range wantedApp.Env {
-		if tasTLSEnvNames[env.Name] && !seen[env.Name] {
+		if ownedAppEnvNames[env.Name] && !seen[env.Name] {
 			envs = append(envs, env)
 			seen[env.Name] = true
 		}
@@ -79,7 +84,12 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 	if wantedApp.StartupProbe != nil && !apiequality.Semantic.DeepEqual(app.StartupProbe, wantedApp.StartupProbe) {
 		app.StartupProbe = wantedApp.StartupProbe.DeepCopy()
 	} else if wantedApp.StartupProbe == nil && app.StartupProbe != nil {
-		app.StartupProbe = nil
+		// ensureDeployment defers full migration removal until the rollout is
+		// complete. Clearing the startup probe here would restart that pod
+		// without the 30-minute migration window.
+		if !containerHasMigrationEnv(app) {
+			app.StartupProbe = nil
+		}
 	}
 	ensureInternalCertMount(app, wantedApp, current.Name, desired.Name)
 

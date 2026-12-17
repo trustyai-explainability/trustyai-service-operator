@@ -11,6 +11,7 @@ import (
 	pkgtls "github.com/trustyai-explainability/trustyai-service-operator/pkg/tls"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -141,6 +142,115 @@ func TestTASTLSDeploymentRejectsForeignOwner(t *testing.T) {
 	r := &TrustyAIServiceReconciler{Client: c, Scheme: scheme}
 	if err := r.ensureTASTLSDeployment(ctx, owner, current, current.DeepCopy()); err == nil {
 		t.Fatal("unowned Deployment must not be changed")
+	}
+}
+
+func tasTLSDeploymentReconciler(t *testing.T, scheme *runtime.Scheme) *TrustyAIServiceReconciler {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		createConfigMap(operatorNamespace, testKubeRBACProxyImage, testTrustAIServiceImage),
+	).Build()
+	return &TrustyAIServiceReconciler{Client: c, Scheme: scheme, Namespace: operatorNamespace}
+}
+
+func TestApplyTASTLSDeploymentConvergesMetricsSchedule(t *testing.T) {
+	ctx := context.Background()
+	scheme, owner := tasNetworkPolicyFixture(t)
+	owner.Spec.Storage.Format = STORAGE_DATABASE
+	owner.Spec.Storage.DatabaseConfigurations = "db"
+	owner.Spec.Metrics.Schedule = "5s"
+	r := tasTLSDeploymentReconciler(t, scheme)
+	desired, err := r.createDeploymentObject(ctx, owner, testTrustAIServiceImage, CustomCertificatesBundle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := desired.DeepCopy()
+	app := serviceContainer(current)
+	found := false
+	for i := range app.Env {
+		if app.Env[i].Name == "SERVICE_METRICS_SCHEDULE" {
+			app.Env[i].Value = "5s"
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("desired render missing SERVICE_METRICS_SCHEDULE")
+	}
+	if err := applyTASTLSDeployment(current, desired); err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, env := range serviceContainer(current).Env {
+		if env.Name == "SERVICE_METRICS_SCHEDULE" {
+			got = env.Value
+			break
+		}
+	}
+	if got != "5" {
+		t.Fatalf("SERVICE_METRICS_SCHEDULE=%q want 5", got)
+	}
+}
+
+func TestApplyTASTLSDeploymentPreservesStartupProbeDuringDeferredMigration(t *testing.T) {
+	ctx := context.Background()
+	scheme, owner := tasNetworkPolicyFixture(t)
+	owner.Spec.Storage.Format = STORAGE_DATABASE
+	owner.Spec.Storage.DatabaseConfigurations = "db"
+	owner.Spec.Storage.Folder = "/data"
+	owner.Spec.Storage.Size = "1Gi"
+	owner.Spec.Data.Filename = "data.json"
+	owner.Spec.Data.Format = "CSV"
+	r := tasTLSDeploymentReconciler(t, scheme)
+	migrating, err := r.createDeploymentObject(ctx, owner, testTrustAIServiceImage, CustomCertificatesBundle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serviceContainer(migrating).StartupProbe == nil || !containerHasMigrationEnv(serviceContainer(migrating)) {
+		t.Fatal("fixture must be a migration Deployment")
+	}
+	finished := owner.DeepCopy()
+	finished.Spec.Storage.Folder = ""
+	finished.Spec.Data.Filename = ""
+	desired, err := r.createDeploymentObject(ctx, finished, testTrustAIServiceImage, CustomCertificatesBundle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serviceContainer(desired).StartupProbe != nil {
+		t.Fatal("non-migration desired render must not set a startup probe")
+	}
+	current := migrating.DeepCopy()
+	if err := applyTASTLSDeployment(current, desired); err != nil {
+		t.Fatal(err)
+	}
+	app := serviceContainer(current)
+	if app.StartupProbe == nil {
+		t.Fatal("startup probe must stay while migration env is still present")
+	}
+	if !containerHasMigrationEnv(app) {
+		t.Fatal("TLS patch must not strip migration env")
+	}
+}
+
+func TestApplyTASTLSDeploymentClearsOrphanStartupProbe(t *testing.T) {
+	ctx := context.Background()
+	scheme, owner := tasNetworkPolicyFixture(t)
+	owner.Spec.Storage.Format = STORAGE_DATABASE
+	owner.Spec.Storage.DatabaseConfigurations = "db"
+	r := tasTLSDeploymentReconciler(t, scheme)
+	desired, err := r.createDeploymentObject(ctx, owner, testTrustAIServiceImage, CustomCertificatesBundle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := desired.DeepCopy()
+	serviceContainer(current).StartupProbe = &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/q/health/live"}},
+	}
+	if err := applyTASTLSDeployment(current, desired); err != nil {
+		t.Fatal(err)
+	}
+	if serviceContainer(current).StartupProbe != nil {
+		t.Fatal("orphan startup probe without migration env must be cleared")
 	}
 }
 

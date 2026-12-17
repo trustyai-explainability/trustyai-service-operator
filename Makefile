@@ -343,6 +343,18 @@ catalog-push: ## Push a catalog image.
 
 # Generate the full set of manifests to deploy the TrustyAI operator, with a customizable deployment namespace and operator image
 OPERATOR_IMAGE ?= quay.io/trustyai/trustyai-service-operator:latest
+# Only rewrite operator images when the caller explicitly sets OPERATOR_IMAGE
+# (command line or environment). Leaving the Makefile default preserves each
+# overlay's configured tag (e.g. ODH :odh-stable).
+OPERATOR_IMAGE_EXPLICIT := $(filter command line environment,$(origin OPERATOR_IMAGE))
+# Placeholder avoids double-substitution when OPERATOR_IMAGE itself contains a
+# matched tag prefix (e.g. ...:latest-test must not become ...:latest-test-test).
+define OPERATOR_IMAGE_REWRITE
+sed -e 's|quay.io/opendatahub/trustyai-service-operator:odh-stable|__TRUSTYAI_OPERATOR_IMAGE__|g' \
+	-e 's|quay.io/trustyai/trustyai-service-operator:latest|__TRUSTYAI_OPERATOR_IMAGE__|g' \
+	-e 's|quay.io/opendatahub/trustyai-service-operator:latest|__TRUSTYAI_OPERATOR_IMAGE__|g' \
+	-e 's|__TRUSTYAI_OPERATOR_IMAGE__|$(OPERATOR_IMAGE)|g'
+endef
 .PHONY: manifest-gen
 manifest-gen: kustomize ## Generate deployment manifests. Usage: make manifest-gen NAMESPACE=<namespace> [OVERLAY=<overlay>] [OPERATOR_IMAGE=<image>]
 	@if [ -z "$(NAMESPACE)" ]; then \
@@ -366,15 +378,23 @@ manifest-gen: kustomize ## Generate deployment manifests. Usage: make manifest-g
 	@mkdir -p release
 	@if [ -z "$(OVERLAY)" ]; then \
 		echo "Building from config/overlays/testing..."; \
-		$(KUSTOMIZE) build config/overlays/testing | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | sed "s|quay.io/trustyai/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:odh-stable|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g" > release/trustyai_bundle.yaml; \
+		if [ -n "$(OPERATOR_IMAGE_EXPLICIT)" ]; then \
+			$(KUSTOMIZE) build config/overlays/testing | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | $(OPERATOR_IMAGE_REWRITE) > release/trustyai_bundle.yaml; \
+		else \
+			$(KUSTOMIZE) build config/overlays/testing | sed "s|namespace: system|namespace: $(NAMESPACE)|g" > release/trustyai_bundle.yaml; \
+		fi; \
 		echo "✓ Release manifest generated at release/trustyai_bundle.yaml"; \
 	else \
 		echo "Building from config/overlays/$(OVERLAY)..."; \
-		$(KUSTOMIZE) build config/overlays/$(OVERLAY) | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | sed "s|quay.io/trustyai/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:odh-stable|$(OPERATOR_IMAGE)|g; s|quay.io/opendatahub/trustyai-service-operator:latest|$(OPERATOR_IMAGE)|g" > release/trustyai_$(OVERLAY)_bundle.yaml; \
+		if [ -n "$(OPERATOR_IMAGE_EXPLICIT)" ]; then \
+			$(KUSTOMIZE) build config/overlays/$(OVERLAY) | sed "s|namespace: system|namespace: $(NAMESPACE)|g" | $(OPERATOR_IMAGE_REWRITE) > release/trustyai_$(OVERLAY)_bundle.yaml; \
+		else \
+			$(KUSTOMIZE) build config/overlays/$(OVERLAY) | sed "s|namespace: system|namespace: $(NAMESPACE)|g" > release/trustyai_$(OVERLAY)_bundle.yaml; \
+		fi; \
 		echo "✓ Release manifest generated at release/trustyai_$(OVERLAY)_bundle.yaml"; \
 	fi
 	@echo "  Namespace: $(NAMESPACE)"
 	@echo "  Overlay: $(OVERLAY)"
-	@echo "  Image: $(OPERATOR_IMAGE)"
+	@if [ -n "$(OPERATOR_IMAGE_EXPLICIT)" ]; then echo "  Image: $(OPERATOR_IMAGE)"; else echo "  Image: (overlay default)"; fi
 
 -include Makefile.trustyai-operator-module.mk

@@ -939,7 +939,7 @@ var _ = Describe("TrustyAI operator", func() {
 					c.Image = oldServiceImage
 					var env []corev1.EnvVar
 					for _, e := range c.Env {
-						if !tasTLSEnvNames[e.Name] {
+						if !ownedAppEnvNames[e.Name] {
 							env = append(env, e)
 						}
 					}
@@ -1070,6 +1070,38 @@ var _ = Describe("TrustyAI operator", func() {
 			Expect(*count).To(Equal(counters{}))
 		})
 
+		It("converges a duration-form SERVICE_METRICS_SCHEDULE without a full re-render", func() {
+			instance := createDefaultPVCCustomResource("trusty-ns-a-6-upgrade-metrics")
+			count, caBundle := setup(instance.Namespace, instance)
+			current, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
+			Expect(err).ToNot(HaveOccurred())
+			app := serviceContainer(current)
+			for i := range app.Env {
+				if app.Env[i].Name == "SERVICE_METRICS_SCHEDULE" {
+					app.Env[i].Value = "5s"
+					break
+				}
+			}
+			Expect(k8sClient.Create(ctx, current)).To(Succeed())
+
+			Expect(reconciler.ensureDeployment(ctx, instance, caBundle, false)).To(Succeed())
+
+			Expect(count.updates).To(BeZero(), "matching images must not trigger a full re-render")
+			Expect(count.patches).To(BeNumerically(">=", 1))
+			got := ""
+			for _, env := range serviceContainer(get(instance)).Env {
+				if env.Name == "SERVICE_METRICS_SCHEDULE" {
+					got = env.Value
+					break
+				}
+			}
+			Expect(got).To(Equal("5"))
+
+			settled := *count
+			Expect(reconciler.ensureDeployment(ctx, instance, caBundle, false)).To(Succeed())
+			Expect(*count).To(Equal(settled), "already-normalized schedule must not churn")
+		})
+
 		Context("and the CR stops requesting migration", func() {
 			prepare := func(namespace string) (*trustyaiopendatahubiov1.TrustyAIService, *counters, CustomCertificatesBundle) {
 				migrating := createDefaultMigrationCustomResource(namespace)
@@ -1091,7 +1123,9 @@ var _ = Describe("TrustyAI operator", func() {
 
 				Expect(reconciler.ensureDeployment(ctx, finished, caBundle, false)).To(Succeed())
 
-				Expect(deploymentHasMigration(get(finished))).To(BeTrue(), "an unfinished migration must not be restarted")
+				d := get(finished)
+				Expect(deploymentHasMigration(d)).To(BeTrue(), "an unfinished migration must not be restarted")
+				Expect(serviceContainer(d).StartupProbe).NotTo(BeNil(), "TLS patch must not clear the migration startup probe")
 				Expect(count.updates).To(BeZero())
 			})
 
