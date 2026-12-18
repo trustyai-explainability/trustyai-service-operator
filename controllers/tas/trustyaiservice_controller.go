@@ -401,7 +401,7 @@ func (r *TrustyAIServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&trustyaiopendatahubiov1.TrustyAIService{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&networkingv1.NetworkPolicy{}).
-		// Share the metadata-only Pod informer used by LMES. A typed watch
+		// Use a metadata-only Pod watch. A typed watch
 		// caches full Pods despite Client.Cache.DisableFor, defeating the
 		// manager's high-volume-resource OOM mitigation. Ownership reads in
 		// the mapper use APIReader; predicates need only metadata.

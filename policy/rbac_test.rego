@@ -34,11 +34,11 @@ test_evalhub_manager_passes if {
 	}
 }
 
-test_lmes_manager_passes if {
+test_tas_manager_passes if {
 	count(deny) == 0 with input as {
 		"kind": "ClusterRoleBinding",
-		"metadata": {"name": "trustyai-service-operator-lmes-manager-rolebinding"},
-		"roleRef": {"name": "trustyai-service-operator-lmes-manager-role"},
+		"metadata": {"name": "trustyai-service-operator-tas-manager-rolebinding"},
+		"roleRef": {"name": "trustyai-service-operator-tas-manager-role"},
 	}
 }
 

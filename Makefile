@@ -78,8 +78,8 @@ all: build
 # GO_TEST_FLAGS are passed to `go test` by the test target. CI pins -p 1 so
 # only one envtest suite (kube-apiserver + etcd + manager) runs at a time:
 # parallel suites oversubscribe the runner's shared vCPUs and stall the
-# apiserver's watch event delivery, which the lmes drift-repair spec depends
-# on (see #1011).
+# apiserver's watch event delivery, which the envtest specs depend on (see
+# #1011).
 GO_TEST_FLAGS ?=
 
 # The help target prints out all targets with their descriptions organized
@@ -166,7 +166,7 @@ policy-test: conftest ## Run OPA policy unit tests.
 .PHONY: policy-check
 policy-check: kustomize conftest ## Check rendered manifests against all policies.
 	@failed=0; \
-	for target in config/base config/overlays/odh config/overlays/rhoai config/overlays/lmes config/overlays/odh-kueue config/overlays/testing config/overlays/mcp-guardrails; do \
+	for target in config/base config/overlays/odh config/overlays/rhoai config/overlays/testing config/overlays/mcp-guardrails; do \
 	  echo "=== Testing $$target ==="; \
 	  rendered=$$($(KUSTOMIZE) build "$$target"); \
 	  for ns in rbac selector networkpolicy; do \

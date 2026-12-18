@@ -38,8 +38,15 @@ var _ = Describe("enabledServiceNames", func() {
 
 	It("returns all services when none are explicitly enabled", func() {
 		Expect(enabledServiceNames(platformv1alpha1.EnabledServices{})).To(ConsistOf(
-			"TAS", "LMES", "EVALHUB", "NEMO_GUARDRAILS",
+			"TAS", "EVALHUB", "NEMO_GUARDRAILS",
 		))
+	})
+
+	It("drops the retired LMES selection", func() {
+		Expect(enabledServiceNames(platformv1alpha1.EnabledServices{LMES: true})).To(ConsistOf(
+			"TAS", "EVALHUB", "NEMO_GUARDRAILS",
+		))
+		Expect(enabledServiceNames(platformv1alpha1.EnabledServices{TAS: true, LMES: true})).To(ConsistOf("TAS"))
 	})
 })
 
@@ -55,6 +62,31 @@ var _ = Describe("effectiveEnabledServices", func() {
 	It("preserves normal service selection outside MCP mode", func() {
 		services := effectiveEnabledServices(platformv1alpha1.EnabledServices{TAS: true}, false)
 		Expect(services).To(Equal(platformv1alpha1.EnabledServices{TAS: true}))
+	})
+
+	It("defaults an LMES-only selection to the full service set", func() {
+		services := effectiveEnabledServices(platformv1alpha1.EnabledServices{LMES: true}, false)
+		Expect(services).To(Equal(platformv1alpha1.EnabledServices{
+			TAS: true, EvalHub: true, NemoGuardrails: true,
+		}))
+	})
+
+	It("keeps an explicit selection when LMES is mixed in", func() {
+		services := effectiveEnabledServices(platformv1alpha1.EnabledServices{TAS: true, LMES: true}, false)
+		Expect(services).To(Equal(platformv1alpha1.EnabledServices{TAS: true, LMES: true}))
+	})
+
+	It("aligns deployment args and health checkers for an LMES-only selection", func() {
+		es := platformv1alpha1.EnabledServices{LMES: true}
+		resolved := effectiveEnabledServices(es, false)
+
+		Expect(enabledServiceNames(resolved)).To(ConsistOf("TAS", "EVALHUB", "NEMO_GUARDRAILS"))
+
+		checkerNames := []string{}
+		for _, checker := range (&TrustyAIModuleReconciler{}).buildHealthCheckers(resolved) {
+			checkerNames = append(checkerNames, checker.Name())
+		}
+		Expect(checkerNames).To(ConsistOf("TAS", "EVALHUB", "NEMO_GUARDRAILS"))
 	})
 })
 
@@ -109,7 +141,7 @@ var _ = Describe("injectEnabledServices", func() {
 
 		container, ok := containers[0].(map[string]interface{})
 		Expect(ok).To(BeTrue())
-		Expect(container["args"]).To(Equal([]interface{}{"--enable-services=TAS,LMES"}))
+		Expect(container["args"]).To(Equal([]interface{}{"--enable-services=TAS"}))
 	})
 
 	It("ignores non-Deployment and non-matching-name objects", func() {

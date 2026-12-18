@@ -13,7 +13,7 @@ Prevents accidental cluster-wide privilege escalation by maintaining a closed al
 1. **No unexpected ClusterRoleBindings.** Any CRB whose post-kustomize name is not in `expected_crbs` is denied. This catches cases where a developer accidentally changes a `RoleBinding` to a `ClusterRoleBinding`, or adds a new CRB without review.
 2. **No role-reference mismatches.** An allowlisted CRB that references a different `ClusterRole` than expected is denied. This catches copy-paste mistakes or rename errors.
 
-**Tested overlays:** `base`, `odh`, `rhoai`, `lmes`, `odh-kueue`, `testing`, `mcp-guardrails`.
+**Tested overlays:** `base`, `odh`, `rhoai`, `testing`, `mcp-guardrails`.
 
 ### `clusterrole.rego` — ClusterRole content inspection
 
@@ -59,7 +59,7 @@ Validates the NetworkPolicy that protects the operator's own controller-manager 
 
 The egress policy's *presence* is guaranteed by `config/manager/kustomization.yaml` (it renders with the manager Deployment into every overlay and the module bundle); conftest evaluates rendered documents individually, so the rules above pin each policy's shape rather than cross-document presence.
 
-**Tested overlays:** `base`, `odh`, `rhoai`, `lmes`, `odh-kueue`, `testing`, `mcp-guardrails`.
+**Tested overlays:** `base`, `odh`, `rhoai`, `testing`, `mcp-guardrails`.
 
 ## Changing the Deployment selector
 

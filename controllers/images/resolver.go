@@ -16,7 +16,6 @@ const (
 	EvalHubImageKey           = "evalHubImage"
 	KubeRBACProxyKey          = "kube-rbac-proxy"
 	LMESPodImageKey           = "lmes-pod-image"
-	LMESDriverImageKey        = "lmes-driver-image"
 	GarakProviderImageKey     = "garak-provider-image"
 	NemoGuardrailsImageKey    = "nemo-guardrails-image"
 	LightevalProviderImageKey = "evalhub-provider-lighteval-image"
@@ -29,7 +28,6 @@ const (
 	RelatedImageEvalHub              = "RELATED_IMAGE_ODH_EVAL_HUB_IMAGE"
 	RelatedImageKubeRBACProxy        = "RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE"
 	RelatedImageLMESJob              = "RELATED_IMAGE_ODH_TA_LMES_JOB_IMAGE"
-	RelatedImageLMESDriver           = "RELATED_IMAGE_ODH_TA_LMES_DRIVER_IMAGE"
 	RelatedImageGarakLLSProviderDSP  = "RELATED_IMAGE_ODH_TRUSTYAI_GARAK_LLS_PROVIDER_DSP_IMAGE"
 	RelatedImageNemoGuardrailsServer = "RELATED_IMAGE_ODH_TRUSTYAI_NEMO_GUARDRAILS_SERVER_IMAGE"
 	RelatedImageEvalHubLighteval     = "RELATED_IMAGE_ODH_EVAL_HUB_LIGHTEVAL_IMAGE"
@@ -42,7 +40,6 @@ var imageMapping = map[string]string{
 	EvalHubImageKey:           RelatedImageEvalHub,
 	KubeRBACProxyKey:          RelatedImageKubeRBACProxy,
 	LMESPodImageKey:           RelatedImageLMESJob,
-	LMESDriverImageKey:        RelatedImageLMESDriver,
 	GarakProviderImageKey:     RelatedImageGarakLLSProviderDSP,
 	NemoGuardrailsImageKey:    RelatedImageNemoGuardrailsServer,
 	LightevalProviderImageKey: RelatedImageEvalHubLighteval,

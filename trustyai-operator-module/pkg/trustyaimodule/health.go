@@ -35,7 +35,6 @@ type operandHealthDefinition struct {
 
 var operandHealthDefinitions = map[string]operandHealthDefinition{
 	"TAS":             {serviceName: "TAS", gvk: schema.GroupVersionKind{Group: "trustyai.opendatahub.io", Version: "v1", Kind: "TrustyAIServiceList"}},
-	"LMES":            {serviceName: "LMES", gvk: schema.GroupVersionKind{Group: "trustyai.opendatahub.io", Version: "v1alpha1", Kind: "LMEvalJobList"}},
 	"EVALHUB":         {serviceName: "EVALHUB", gvk: schema.GroupVersionKind{Group: "trustyai.opendatahub.io", Version: "v1", Kind: "EvalHubList"}},
 	"NEMO_GUARDRAILS": {serviceName: "NEMO_GUARDRAILS", gvk: schema.GroupVersionKind{Group: "trustyai.opendatahub.io", Version: "v1alpha1", Kind: "NemoGuardrailsList"}},
 }
@@ -60,14 +59,6 @@ func (r *OperandHealthChecker) Check(ctx context.Context) ServiceHealthResult {
 	operands.SetGroupVersionKind(r.definition.gvk)
 	if err := r.client.List(ctx, operands); err != nil {
 		return ServiceHealthResult{Reason: fmt.Sprintf("failed to list operand instances: %v", err), Unknown: true}
-	}
-
-	// LMEvalJobs are finite user workloads, not persistent serving instances.
-	// Their lifecycle (including failed evaluations) does not describe whether
-	// LMES is available. Still list them above so API/RBAC failures stay Unknown.
-	// In particular they expose status.state, not a Ready condition or phase.
-	if r.definition.serviceName == "LMES" {
-		return ServiceHealthResult{Healthy: true, Reason: "Evaluation job lifecycle does not affect service availability"}
 	}
 
 	if len(operands.Items) == 0 {

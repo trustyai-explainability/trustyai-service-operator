@@ -26,7 +26,7 @@ import (
 // manifest values (used to restore defaults after a customization).
 //
 // Not in scope of this Deployer:
-//   - TAS / LMES / EvalHub / NeMo Guardrails operand Deployments (owned by the
+//   - TAS / EvalHub / NeMo Guardrails operand Deployments (owned by the
 //     service operator controllers, not the module Deployer)
 //   - trustyai-operator-module-controller-manager (owned by the ODH platform
 //     operator, which has its own allowlist path)

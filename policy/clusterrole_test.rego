@@ -31,18 +31,10 @@ test_multiple_resources_one_unknown_denied if {
 	}
 }
 
-test_lmes_execution_networkpolicy_permissions_allowed if {
-	count(deny) == 0 with input as {
-		"kind": "ClusterRole",
-		"metadata": {"name": "trustyai-service-operator-lmes-manager-role"},
-		"rules": [{"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies"], "verbs": ["get", "list", "watch", "create", "update", "patch", "delete"]}],
-	}
-}
-
 test_unrelated_networking_resource_denied if {
 	count(deny) > 0 with input as {
 		"kind": "ClusterRole",
-		"metadata": {"name": "trustyai-service-operator-lmes-manager-role"},
+		"metadata": {"name": "test-role"},
 		"rules": [{"apiGroups": ["networking.k8s.io"], "resources": ["ingresses"], "verbs": ["create"]}],
 	}
 }
