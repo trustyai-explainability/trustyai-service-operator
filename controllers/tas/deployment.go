@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,43 @@ const (
 	caBundleName           = "odh-trusted-ca-bundle"
 )
 
+// iso8601DurationPattern matches ISO-8601 duration shape. Bare "P"/"PT" also
+// match; iso8601ScheduleOK requires at least one positive component.
+var iso8601DurationPattern = regexp.MustCompile(`(?i)^P(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?$`)
+
+var iso8601ComponentPattern = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)([YMWDHS])`)
+
+// iso8601ScheduleOK reports whether schedule is a well-formed ISO-8601 duration
+// with a positive interval. Zero-only values (PT0S, P0D) and sub-second-only
+// values (PT0.5S) are rejected because the Python service truncates to whole
+// seconds and would sleep(0).
+func iso8601ScheduleOK(schedule string) bool {
+	if !iso8601DurationPattern.MatchString(schedule) {
+		return false
+	}
+	comps := iso8601ComponentPattern.FindAllStringSubmatch(schedule, -1)
+	if len(comps) == 0 {
+		return false
+	}
+	for _, c := range comps {
+		v, err := strconv.ParseFloat(c[1], 64)
+		if err != nil {
+			return false
+		}
+		unit := strings.ToUpper(c[2])
+		if unit == "S" {
+			if v >= 1 {
+				return true
+			}
+			continue
+		}
+		if v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // metricsScheduleForPython maps CR metrics.schedule into a SERVICE_METRICS_SCHEDULE
 // value the Python service accepts: ISO-8601 durations or integer+suffix forms
 // (30s, 5m, 2h, 1d). A bare integer such as "5" becomes "5s". Empty or invalid
@@ -59,8 +97,8 @@ func metricsScheduleForPython(schedule string) string {
 			}
 		}
 	}
-	// Pass through ISO-8601 (Python uses isodate); Go cannot parse these.
-	if schedule[0] == 'P' || schedule[0] == 'p' {
+	// Pass through valid positive ISO-8601 (Python uses isodate); Go cannot parse these.
+	if (schedule[0] == 'P' || schedule[0] == 'p') && iso8601ScheduleOK(schedule) {
 		return schedule
 	}
 	d, err := time.ParseDuration(schedule)
