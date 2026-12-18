@@ -3,8 +3,7 @@ package rbac
 import rego.v1
 
 # Closed allowlist of every legitimate ClusterRoleBinding across all
-# kustomize overlays (base, odh, rhoai, lmes, odh-kueue, testing,
-# mcp-guardrails).
+# kustomize overlays (base, odh, rhoai, testing, mcp-guardrails).
 #
 # The map key is the post-kustomize CRB name, the value is the
 # ClusterRole it must reference.  Overlays that do not apply the
@@ -28,10 +27,6 @@ expected_crbs := {
 	# --- component: tas ---
 	"trustyai-service-operator-tas-manager-rolebinding": "trustyai-service-operator-tas-manager-role",
 
-	# --- component: lmes ---
-	"trustyai-service-operator-lmes-manager-rolebinding": "trustyai-service-operator-lmes-manager-role",
-	"trustyai-service-operator-default-lmeval-user-rolebinding": "trustyai-service-operator-lmeval-user-role",
-
 	# --- component: evalhub (prefixed overlays: odh, rhoai, dev, testing) ---
 	"trustyai-service-operator-evalhub-manager-rolebinding": "trustyai-service-operator-evalhub-manager-role",
 	"trustyai-service-operator-evalhub-collections-access-binding": "trustyai-service-operator-evalhub-collections-access",
@@ -52,9 +47,6 @@ expected_crbs := {
 
 	# --- component: nemo-guardrails ---
 	"trustyai-service-operator-nemo-guardrails-manager-rolebinding": "trustyai-service-operator-nemo-guardrails-manager-role",
-
-	# --- component: job-mgr ---
-	"trustyai-service-operator-job-mgr-manager-rolebinding": "trustyai-service-operator-job-mgr-manager-role",
 }
 
 deny contains msg if {

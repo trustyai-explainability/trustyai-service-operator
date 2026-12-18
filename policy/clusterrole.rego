@@ -15,7 +15,6 @@ allowed_api_resources := {
 	["", "persistentvolumeclaims"],
 	["", "persistentvolumes"],
 	["", "pods"],
-	["", "pods/exec"],
 	["", "pods/log"],
 	["", "secrets"],
 	["", "serviceaccounts"],
@@ -54,7 +53,8 @@ allowed_api_resources := {
 	["config.openshift.io", "apiservers"],
 
 	# --- networking / routes ---
-	# Per-LMEvalJob execution policy reconciliation and verified legacy cleanup.
+	# Per-instance network policy reconciliation (TAS, EvalHub) and the TLS
+	# termination policies the service controllers own.
 	["networking.k8s.io", "networkpolicies"],
 	["networking.istio.io", "destinationrules"],
 	["networking.istio.io", "virtualservices"],
@@ -72,12 +72,11 @@ allowed_api_resources := {
 	# --- kueue ---
 	# localqueues: read-only listing by the EvalHub API service in tenant
 	# namespaces (queue-backed hardware profiles for GET /api/v1/info).
+	# workloads: the EvalHub Kueue-workload reconciler (get;list;watch;patch).
+	# The job-mgr-only grants (resourceflavors, workloadpriorityclasses,
+	# workloads/finalizers, workloads/status) were removed with it.
 	["kueue.x-k8s.io", "localqueues"],
-	["kueue.x-k8s.io", "resourceflavors"],
 	["kueue.x-k8s.io", "workloads"],
-	["kueue.x-k8s.io", "workloads/finalizers"],
-	["kueue.x-k8s.io", "workloads/status"],
-	["kueue.x-k8s.io", "workloadpriorityclasses"],
 
 	# --- infrastructure ---
 	["infrastructure.opendatahub.io", "hardwareprofiles"],
@@ -92,9 +91,6 @@ allowed_api_resources := {
 	["trustyai.opendatahub.io", "evalhubs/finalizers"],
 	["trustyai.opendatahub.io", "evalhubs/proxy"],
 	["trustyai.opendatahub.io", "evalhubs/status"],
-	["trustyai.opendatahub.io", "lmevaljobs"],
-	["trustyai.opendatahub.io", "lmevaljobs/finalizers"],
-	["trustyai.opendatahub.io", "lmevaljobs/status"],
 	["trustyai.opendatahub.io", "nemoguardrails"],
 	["trustyai.opendatahub.io", "nemoguardrails/finalizers"],
 	["trustyai.opendatahub.io", "nemoguardrails/status"],

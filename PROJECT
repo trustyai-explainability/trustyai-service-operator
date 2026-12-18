@@ -35,19 +35,6 @@ resources:
   controller: true
   domain: opendatahub.io
   group: trustyai
-  kind: LMEvalJob
-  path: github.com/trustyai-explainability/trustyai-service-operator/api/lmes/v1alpha1
-  version: v1alpha1
-  webhooks:
-    defaulting: true
-    validation: true
-    webhookVersion: v1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: opendatahub.io
-  group: trustyai
   kind: NemoGuardrails
   path: github.com/trustyai-explainability/trustyai-service-operator/api/nemo/v1alpha1
   version: v1alpha1

@@ -5,9 +5,6 @@ releases:
   - name: TrustyAI service
     version: v0.28.0
     repoUrl: https://github.com/trustyai-explainability/trustyai-explainability
-  - name: TrustyAI LMEval driver
-    version: v1.37.0
-    repoUrl: https://github.com/trustyai-explainability/trustyai-service-operator
   - name: TrustyAI LMEval job
     version: v0.4.8
     repoUrl: https://github.com/EleutherAI/lm-evaluation-harness

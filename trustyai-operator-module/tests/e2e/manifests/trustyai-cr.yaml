@@ -4,6 +4,9 @@ metadata:
   name: default-trustyai
 spec:
   managementState: Managed
+  # lmes is retained deliberately: a deprecated, inert token accepted for one
+  # release (RHAI-82061). It deploys no service, so do not "fix" this fixture
+  # by removing it; it pins that the token stays accepted.
   enabledServices:
     tas: true
     lmes: true

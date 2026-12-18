@@ -191,7 +191,7 @@ cmd/main.go
 
 - **No new CLI flags** — configuration follows the standard OTEL environment-variable pattern used by other platform components.
 - **No new exposed ports for traces** — trace spans egress to the collector. Metrics use the existing `:8080/metrics` scrape endpoint via the Prometheus bridge (no new listen port).
-- **Reusable for other controllers** — `pkg/tracing` is controller-agnostic; TAS/LMES can adopt the same helpers in future work.
+- **Reusable for other controllers** — `pkg/tracing` is controller-agnostic; TAS can adopt the same helpers in future work.
 - **Distinct from `spec.otel`** — workload OTEL remains configured per EvalHub instance via the CR and [`configmap.go`](configmap.go).
 
 ### Tests
