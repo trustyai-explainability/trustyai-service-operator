@@ -86,6 +86,18 @@ process_provider() {
     local original_image
     original_image="$(echo "$content" | yq -r '.runtime.k8s.image // ""')"
 
+    # Operator overlays often pin floating tags (e.g. odh-stable). Without an
+    # explicit pull policy Kubernetes defaults to IfNotPresent and can reuse a
+    # stale digest after the tag moves. Upstream catalogs sometimes omit the
+    # field — default it here so sync does not drop Always for those providers.
+    if [[ -n "$original_image" ]]; then
+        local pull_policy
+        pull_policy="$(echo "$content" | yq -r '.runtime.k8s.image_pull_policy // ""')"
+        if [[ -z "$pull_policy" ]]; then
+            content="$(echo "$content" | yq '.runtime.k8s.image_pull_policy = "always"')"
+        fi
+    fi
+
     local provider_yaml="$content"
     if [[ -n "$original_image" ]]; then
         provider_yaml="$(echo "$provider_yaml" | sed "s|${original_image}|\$(${var_name})|g")"
