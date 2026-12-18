@@ -3,11 +3,15 @@ package tas
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/images"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/utils"
 	pkgtls "github.com/trustyai-explainability/trustyai-service-operator/pkg/tls"
-	"reflect"
-	"strconv"
 
 	trustyaiopendatahubiov1 "github.com/trustyai-explainability/trustyai-service-operator/api/tas/v1"
 	"github.com/trustyai-explainability/trustyai-service-operator/controllers/constants"
@@ -24,10 +28,89 @@ import (
 
 const (
 	defaultBatchSize       = 5000
+	defaultMetricsSchedule = 5
 	deploymentTemplatePath = "service/deployment.tmpl.yaml"
 	caBundleAnnotation     = "config.openshift.io/inject-trusted-cabundle"
 	caBundleName           = "odh-trusted-ca-bundle"
 )
+
+// iso8601DurationPattern matches ISO-8601 duration shape. Bare "P"/"PT" also
+// match; iso8601ScheduleOK requires at least one positive component.
+var iso8601DurationPattern = regexp.MustCompile(`(?i)^P(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?$`)
+
+var iso8601ComponentPattern = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)([YMWDHS])`)
+
+// iso8601ScheduleOK reports whether schedule is a well-formed ISO-8601 duration
+// with a positive interval. Zero-only values (PT0S, P0D) and sub-second-only
+// values (PT0.5S) are rejected because the Python service truncates to whole
+// seconds and would sleep(0).
+func iso8601ScheduleOK(schedule string) bool {
+	if !iso8601DurationPattern.MatchString(schedule) {
+		return false
+	}
+	comps := iso8601ComponentPattern.FindAllStringSubmatch(schedule, -1)
+	if len(comps) == 0 {
+		return false
+	}
+	for _, c := range comps {
+		v, err := strconv.ParseFloat(c[1], 64)
+		if err != nil {
+			return false
+		}
+		unit := strings.ToUpper(c[2])
+		if unit == "S" {
+			if v >= 1 {
+				return true
+			}
+			continue
+		}
+		if v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// metricsScheduleForPython maps CR metrics.schedule into a SERVICE_METRICS_SCHEDULE
+// value the Python service accepts: ISO-8601 durations or integer+suffix forms
+// (30s, 5m, 2h, 1d). A bare integer such as "5" becomes "5s". Empty or invalid
+// values use the default "5s". Go-only durations (e.g. "1h30m") are normalized
+// to whole seconds with an "s" suffix.
+func metricsScheduleForPython(schedule string) string {
+	defaultSchedule := strconv.Itoa(defaultMetricsSchedule) + "s"
+	schedule = strings.TrimSpace(schedule)
+	if schedule == "" {
+		return defaultSchedule
+	}
+	if secs, err := strconv.Atoi(schedule); err == nil {
+		if secs > 0 {
+			return strconv.Itoa(secs) + "s"
+		}
+		return defaultSchedule
+	}
+	// Pass through forms Python already accepts (digits + s/m/h/d).
+	if n := len(schedule); n >= 2 {
+		unit := schedule[n-1]
+		if unit == 's' || unit == 'm' || unit == 'h' || unit == 'd' {
+			if v, err := strconv.Atoi(schedule[:n-1]); err == nil && v > 0 {
+				return schedule
+			}
+		}
+	}
+	// Pass through valid positive ISO-8601 (Python uses isodate); Go cannot parse these.
+	if (schedule[0] == 'P' || schedule[0] == 'p') && iso8601ScheduleOK(schedule) {
+		return schedule
+	}
+	d, err := time.ParseDuration(schedule)
+	if err != nil || d <= 0 {
+		return defaultSchedule
+	}
+	secs := int(d.Round(time.Second) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return strconv.Itoa(secs) + "s"
+}
 
 type CustomCertificatesBundle struct {
 	IsDefined     bool
@@ -74,7 +157,7 @@ func (r *TrustyAIServiceReconciler) createDeploymentObject(ctx context.Context, 
 		Instance:                 instance,
 		ServiceImage:             serviceImage,
 		KubeRBACProxyImage:       kubeRBACProxyImage,
-		Schedule:                 strconv.Itoa(batchSize),
+		Schedule:                 metricsScheduleForPython(instance.Spec.Metrics.Schedule),
 		VolumeMountName:          volumeMountName,
 		PVCClaimName:             pvcName,
 		CustomCertificatesBundle: caBunble,
@@ -298,13 +381,14 @@ func (r *TrustyAIServiceReconciler) ensureDeployment(ctx context.Context, instan
 	// Keep migration settings and the ConfigMap tuning reference in sync with the
 	// CR, in both directions. ConfigMap data updates are intentionally left for a
 	// manual Deployment restart.
+	deferMigrationRemoval := deploymentHasMigration(deploy) && !instance.IsMigration() && !deploymentRolloutComplete(deploy)
 	if instance.IsMigration() || deploymentHasMigration(deploy) || instance.Spec.Storage.IsDatabaseTuningSet() || deploymentHasDatabaseTuning(deploy) {
 		if deploymentMigrationChanged(deploy, desired) || databaseTuningDeploymentChanged(deploy, desired) {
 			// Removing the migration settings restarts the pod. Wait until the current
 			// rollout is ready so a migration that is still copying data is not killed.
 			// No requeue is needed: the controller owns the Deployment, so its status
 			// change triggers the next reconcile.
-			if deploymentHasMigration(deploy) && !instance.IsMigration() && !deploymentRolloutComplete(deploy) {
+			if deferMigrationRemoval {
 				log.FromContext(ctx).Info("Deployment is still rolling out. Deferring removal of migration settings.", "deployment", deploy.Name)
 			} else {
 				return r.updateDeployment(ctx, instance, image, caBundle)
@@ -314,8 +398,10 @@ func (r *TrustyAIServiceReconciler) ensureDeployment(ctx context.Context, instan
 
 	// A manager restart must refresh TLS on existing workloads, not only new ones.
 	// Patch only TLS-owned fields so manual rollout annotations and storage
-	// settings are not overwritten by a routine profile change.
-	if err := r.ensureTASTLSDeployment(ctx, instance, deploy, desired); err != nil {
+	// settings are not overwritten by a routine profile change. When migration
+	// removal is deferred, also skip schedule convergence so an unrelated
+	// metrics.schedule edit cannot replace the migrating pod.
+	if err := r.ensureTASTLSDeployment(ctx, instance, deploy, desired, deferMigrationRemoval); err != nil {
 		return err
 	}
 	// The caller reconciles the policy before legacy workloads enter its selector.

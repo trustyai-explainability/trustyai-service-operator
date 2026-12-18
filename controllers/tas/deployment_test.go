@@ -926,8 +926,8 @@ var _ = Describe("TrustyAI operator", func() {
 
 		// release35 shapes a current render like a Deployment written by the 3.5
 		// operator: Java and proxy images from the old release, no internal TLS
-		// proxy, old proxy flags, no TLS/port env, the native serving-key mount and
-		// no record of the images it was rendered from.
+		// proxy, old proxy flags, no TLS/port env, the native serving-key mount,
+		// and no record of the images it was rendered from.
 		release35 := func(instance *trustyaiopendatahubiov1.TrustyAIService, caBundle CustomCertificatesBundle) *appsv1.Deployment {
 			d, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
 			Expect(err).ToNot(HaveOccurred())
@@ -939,12 +939,23 @@ var _ = Describe("TrustyAI operator", func() {
 					c.Image = oldServiceImage
 					var env []corev1.EnvVar
 					for _, e := range c.Env {
-						if !tasTLSEnvNames[e.Name] {
+						if !ownedAppEnvNames[e.Name] {
 							env = append(env, e)
 						}
 					}
 					c.Env = env
-					c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: instance.Name + "-internal", MountPath: "/etc/tls/internal"})
+					// 3.5 mounted the internal serving key; keep a single mount
+					// (createDeploymentObject may already include it).
+					hasInternalMount := false
+					for _, m := range c.VolumeMounts {
+						if m.Name == instance.Name+"-internal" || m.MountPath == "/etc/tls/internal" {
+							hasInternalMount = true
+							break
+						}
+					}
+					if !hasInternalMount {
+						c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: instance.Name + "-internal", MountPath: "/etc/tls/internal"})
+					}
 					containers = append(containers, c)
 				case KubeRBACProxyName:
 					c.Image = oldProxyImage
@@ -976,15 +987,24 @@ var _ = Describe("TrustyAI operator", func() {
 			Expect(got[KubeRBACProxyName]).To(Equal(testKubeRBACProxyImage))
 			Expect(got["internal-tls-proxy"]).To(Equal(testKubeRBACProxyImage))
 			Expect(d.Annotations[renderedImagesAnnotation]).To(Equal(renderedImages(testTrustAIServiceImage, testKubeRBACProxyImage)))
+			app := serviceContainer(d)
 			env := map[string]string{}
-			for _, e := range serviceContainer(d).Env {
+			for _, e := range app.Env {
 				env[e.Name] = e.Value
 			}
 			Expect(env).To(HaveKey("TLS_POLICY"))
-			Expect(env).To(HaveKey("HTTP_PORT"))
-			for _, m := range serviceContainer(d).VolumeMounts {
+			Expect(env).To(HaveKeyWithValue("HTTP_PORT", "8081"))
+			Expect(env).To(HaveKeyWithValue("HEALTH_PORT", "8080"))
+			Expect(env).NotTo(HaveKey("SSL_PORT"))
+			Expect(env).To(HaveKeyWithValue("TLS_CERT_FILE", "/var/run/trustyai/no-native-tls/tls.crt"))
+			Expect(env).To(HaveKeyWithValue("TLS_KEY_FILE", "/var/run/trustyai/no-native-tls/tls.key"))
+			for _, m := range app.VolumeMounts {
 				Expect(m.MountPath).ToNot(Equal("/etc/tls/internal"), "native serving-key mount must be gone")
 			}
+			Expect(app.ReadinessProbe).ToNot(BeNil())
+			Expect(app.ReadinessProbe.HTTPGet).ToNot(BeNil())
+			Expect(app.ReadinessProbe.HTTPGet.Port.IntVal).To(Equal(int32(8080)))
+			Expect(app.ReadinessProbe.HTTPGet.Path).To(Equal("/q/health/ready"))
 		}
 
 		It("converges a 3.5 Deployment to the resolved images and topology, then stays stable", func() {
@@ -1010,7 +1030,7 @@ var _ = Describe("TrustyAI operator", func() {
 			legacy := release35(instance, caBundle)
 			desired, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(applyTASTLSDeployment(legacy, desired)).To(Succeed())
+			Expect(applyTASTLSDeployment(legacy, desired, false)).To(Succeed())
 			Expect(images(legacy)["trustyai-service"]).To(Equal(oldServiceImage), "the TLS patch keeps the old image")
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 
@@ -1050,6 +1070,39 @@ var _ = Describe("TrustyAI operator", func() {
 			Expect(*count).To(Equal(counters{}))
 		})
 
+		It("converges a bare-integer SERVICE_METRICS_SCHEDULE without a full re-render", func() {
+			instance := createDefaultPVCCustomResource("trusty-ns-a-6-upgrade-metrics")
+			count, caBundle := setup(instance.Namespace, instance)
+			current, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
+			Expect(err).ToNot(HaveOccurred())
+			app := serviceContainer(current)
+			for i := range app.Env {
+				if app.Env[i].Name == "SERVICE_METRICS_SCHEDULE" {
+					// Leftover from the incorrect integer-only conversion.
+					app.Env[i].Value = "5"
+					break
+				}
+			}
+			Expect(k8sClient.Create(ctx, current)).To(Succeed())
+
+			Expect(reconciler.ensureDeployment(ctx, instance, caBundle, false)).To(Succeed())
+
+			Expect(count.updates).To(BeZero(), "matching images must not trigger a full re-render")
+			Expect(count.patches).To(BeNumerically(">=", 1))
+			got := ""
+			for _, env := range serviceContainer(get(instance)).Env {
+				if env.Name == "SERVICE_METRICS_SCHEDULE" {
+					got = env.Value
+					break
+				}
+			}
+			Expect(got).To(Equal("5s"))
+
+			settled := *count
+			Expect(reconciler.ensureDeployment(ctx, instance, caBundle, false)).To(Succeed())
+			Expect(*count).To(Equal(settled), "already-normalized schedule must not churn")
+		})
+
 		Context("and the CR stops requesting migration", func() {
 			prepare := func(namespace string) (*trustyaiopendatahubiov1.TrustyAIService, *counters, CustomCertificatesBundle) {
 				migrating := createDefaultMigrationCustomResource(namespace)
@@ -1071,7 +1124,9 @@ var _ = Describe("TrustyAI operator", func() {
 
 				Expect(reconciler.ensureDeployment(ctx, finished, caBundle, false)).To(Succeed())
 
-				Expect(deploymentHasMigration(get(finished))).To(BeTrue(), "an unfinished migration must not be restarted")
+				d := get(finished)
+				Expect(deploymentHasMigration(d)).To(BeTrue(), "an unfinished migration must not be restarted")
+				Expect(serviceContainer(d).StartupProbe).NotTo(BeNil(), "TLS patch must not clear the migration startup probe")
 				Expect(count.updates).To(BeZero())
 			})
 

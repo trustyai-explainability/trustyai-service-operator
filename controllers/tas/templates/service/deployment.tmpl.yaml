@@ -46,7 +46,10 @@ spec:
         - name: trustyai-service
           image: {{ .ServiceImage }}
           env:
-            # The sidecars own TLS; never mount serving keys in the Python app.
+            # Sidecars terminate Service TLS (8443/4443). Point TLS_* at paths
+            # that are not mounted so the Python image stays in plaintext mode:
+            # it binds 127.0.0.1:HTTP_PORT for kube-rbac-proxy and 0.0.0.0:HEALTH_PORT
+            # for kubelet probes. Real certs are not required for that layout.
             - name: TLS_POLICY
               value: system
             - name: TLS_REQUIRED
@@ -131,7 +134,7 @@ spec:
                   key: databaseGeneration
             {{ end }}
             - name: SERVICE_METRICS_SCHEDULE
-              value: {{ .Instance.Spec.Metrics.Schedule }}
+              value: "{{ .Schedule }}"
             - name: SERVICE_BATCH_SIZE
               value: {{ .BatchSize }}
             {{ if .Instance.IsMigration }}
@@ -142,6 +145,7 @@ spec:
             {{ end }}
           {{ if .Instance.IsMigration }}
           # Allow up to 30 minutes for migration before liveness takes over.
+          # HEALTH_PORT is on 0.0.0.0 so kubelet httpGet works without app certs.
           startupProbe:
             httpGet:
               path: /q/health/live
@@ -150,6 +154,8 @@ spec:
             timeoutSeconds: 2
             failureThreshold: 180
           {{ end }}
+          # Probe the dedicated health listener (0.0.0.0:HEALTH_PORT). The API
+          # plaintext listener stays loopback-only for kube-rbac-proxy.
           readinessProbe:
             httpGet:
               path: /q/health/ready
@@ -164,6 +170,7 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 5
             timeoutSeconds: 2
+          {{ if or (eq .Instance.Spec.Storage.Format "PVC") (.Instance.IsMigration) (.UseDBTLSCerts) }}
           volumeMounts:
             {{ if or (eq .Instance.Spec.Storage.Format "PVC") (.Instance.IsMigration) }}
             - name: {{ .VolumeMountName }}
@@ -175,6 +182,7 @@ spec:
               mountPath: /etc/tls/db
               readOnly: true
             {{ end }}
+          {{ end }}
         - name: kube-rbac-proxy
           image: {{ .KubeRBACProxyImage }}
           args:
@@ -241,7 +249,8 @@ spec:
           image: {{ .KubeRBACProxyImage }}
           args:
             - --secure-listen-address=0.0.0.0:4443
-            - --upstream=http://127.0.0.1:8080/
+            # Same loopback API listener as kube-rbac-proxy (HTTP_PORT).
+            - --upstream=http://127.0.0.1:8081/
             - --config-file=/etc/kube-rbac-proxy/config.yaml
             - --ignore-paths=/,/consumer/kserve/v2,/q/health/live,/q/health/ready
 {{- range .ProxyTLSArgs }}
