@@ -13,6 +13,9 @@ const (
 	// Alias of precondition.ConditionTypeDependenciesAvailable for local use.
 	ConditionTypeDependenciesAvailable = precondition.ConditionTypeDependenciesAvailable
 
+	// ConditionTypePrometheusAvailable reports Prometheus workload availability.
+	ConditionTypePrometheusAvailable = "PrometheusAvailable"
+
 	// ConditionTypeKServeAvailable reports whether the optional KServe
 	// InferenceService API is installed. It is an observation, not a gate: the API
 	// is an integration TrustyAI works without, so an absent one is reported with

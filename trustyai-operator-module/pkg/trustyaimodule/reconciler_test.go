@@ -486,6 +486,8 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 	})
 
 	Context("dependency gate", func() {
+		prometheusResource := schema.GroupResource{Group: prometheusGVK.Group, Resource: "prometheuses"}
+
 		// The optional serving API is an observation, so a pass that stops on a
 		// required dependency still has to refresh it. It used to be a
 		// precondition, which RunAll evaluated even when another check asked to
@@ -515,7 +517,8 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 				// install without KServe. The suite's envtest cluster installs the
 				// InferenceService CRD for other fixtures, so the real mapper cannot
 				// produce this case.
-				mapper: meta.NewDefaultRESTMapper([]schema.GroupVersion{}),
+				mapper:  meta.NewDefaultRESTMapper([]schema.GroupVersion{}),
+				listErr: errors.NewNotFound(prometheusResource, ""),
 			}
 
 			// The first pass only adds the finalizer and asks for a requeue.
@@ -530,6 +533,10 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 			deps := moduleCondition(module, ConditionTypeDependenciesAvailable)
 			Expect(deps).NotTo(BeNil())
 			Expect(deps.Status).To(Equal(metav1.ConditionFalse))
+			prometheus := moduleCondition(module, ConditionTypePrometheusAvailable)
+			Expect(prometheus).NotTo(BeNil())
+			Expect(prometheus.Status).To(Equal(metav1.ConditionFalse))
+			Expect(prometheus.Reason).To(Equal("NotInstalled"))
 
 			// A stale True must not survive a pass that observed the API absent.
 			serving := moduleCondition(module, ConditionTypeKServeAvailable)
@@ -543,6 +550,134 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 				Expect(provisioning.Status).NotTo(Equal(metav1.ConditionTrue))
 			}
 		})
+
+		DescribeTable("reports Prometheus availability as unknown when no status can be read",
+			func(skipChecks bool, reason, message string, gateAndReadyStatus metav1.ConditionStatus) {
+				module := &platformv1alpha1.TrustyAI{
+					ObjectMeta: metav1.ObjectMeta{Name: trustyAIInstanceName, Finalizers: []string{FinalizerName}},
+				}
+				Expect(k8sClient.Create(ctx, module)).To(Succeed())
+
+				dependencyClient := &dependencyStopClient{
+					Client:  k8sClient,
+					mapper:  k8sClient.RESTMapper(),
+					listErr: errors.NewServiceUnavailable("Prometheus list unavailable"),
+				}
+				r := newReconciler()
+				r.SkipDependencyChecks = skipChecks
+				r.Client = dependencyClient
+
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dependencyClient.prometheusListed).To(Equal(!skipChecks))
+				Expect(k8sClient.Get(ctx, typeNamespacedName, module)).To(Succeed())
+
+				availability := moduleCondition(module, ConditionTypePrometheusAvailable)
+				Expect(availability).NotTo(BeNil())
+				Expect(availability.Status).To(Equal(metav1.ConditionUnknown))
+				Expect(availability.Reason).To(Equal(reason))
+				Expect(availability.Message).To(ContainSubstring(message))
+				Expect(availability.Severity).To(Equal(common.ConditionSeverityInfo))
+				Expect(availability.ObservedGeneration).To(Equal(module.Generation))
+
+				deps := moduleCondition(module, ConditionTypeDependenciesAvailable)
+				Expect(deps).NotTo(BeNil())
+				Expect(deps.Status).To(Equal(gateAndReadyStatus))
+				ready := moduleCondition(module, string(common.ConditionTypeReady))
+				Expect(ready).NotTo(BeNil())
+				Expect(ready.Status).To(Equal(gateAndReadyStatus))
+			},
+			Entry("when listing fails", false, "ReadFailed", "Prometheus list unavailable", metav1.ConditionUnknown),
+			Entry("when checks are skipped", true, "ChecksSkipped", "Dependency checks skipped", metav1.ConditionTrue),
+		)
+
+		It("reports Prometheus outages and recovery while healthy workloads stay ready", func() {
+			module := &platformv1alpha1.TrustyAI{
+				ObjectMeta: metav1.ObjectMeta{Name: trustyAIInstanceName, Finalizers: []string{FinalizerName}},
+			}
+			Expect(k8sClient.Create(ctx, module)).To(Succeed())
+			r := newReconciler()
+			r.SkipDependencyChecks = false
+			reconcileOnce := func() {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, typeNamespacedName, module)).To(Succeed())
+			}
+			expectAvailability := func(status metav1.ConditionStatus, reason string) *common.Condition {
+				condition := moduleCondition(module, ConditionTypePrometheusAvailable)
+				Expect(condition).NotTo(BeNil())
+				Expect(condition.Status).To(Equal(status))
+				Expect(condition.Reason).To(Equal(reason))
+				Expect(condition.Severity).To(Equal(common.ConditionSeverityInfo))
+				Expect(condition.ObservedGeneration).To(Equal(module.Generation))
+				return condition
+			}
+
+			reconcileOnce()
+			Expect(module.Status.Phase).To(Equal(common.PhaseNotReady))
+			Expect(moduleCondition(module, ConditionTypeDependenciesAvailable).Status).To(Equal(metav1.ConditionFalse))
+			expectAvailability(metav1.ConditionFalse, "NoInstances")
+
+			prometheus := &unstructured.Unstructured{}
+			prometheus.SetGroupVersionKind(prometheusGVK)
+			prometheus.SetNamespace(testNamespace)
+			prometheus.SetName("hollow")
+			Expect(k8sClient.Create(ctx, prometheus)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, prometheus)
+
+			reconcileOnce()
+			Expect(module.Status.Phase).To(Equal(common.PhaseReady))
+			dependency := moduleCondition(module, ConditionTypeDependenciesAvailable)
+			Expect(dependency.Status).To(Equal(metav1.ConditionTrue))
+			Expect(dependency.Reason).To(Equal("PreConditionSucceeded"))
+			Expect(dependency.Message).To(Equal("At least one Prometheus instance exists"))
+			Expect(expectAvailability(metav1.ConditionFalse, "InstanceNotRunning").Message).
+				To(ContainSubstring("default/hollow — no availability status reported"))
+
+			const readyType = string(common.ConditionTypeReady)
+			reconcileOnce()
+			ready := moduleCondition(module, readyType)
+			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+			setReplicas := func(replicas int64) {
+				Expect(unstructured.SetNestedField(prometheus.Object, replicas, "status", "availableReplicas")).To(Succeed())
+				Expect(k8sClient.Status().Update(ctx, prometheus)).To(Succeed())
+				reconcileOnce()
+				Expect(moduleCondition(module, readyType)).To(Equal(ready))
+			}
+			setReplicas(1)
+			expectAvailability(metav1.ConditionTrue, "Available")
+			setReplicas(0)
+			expectAvailability(metav1.ConditionFalse, "InstanceNotRunning")
+			setReplicas(1)
+			expectAvailability(metav1.ConditionTrue, "Available")
+
+			Expect(unstructured.SetNestedField(prometheus.Object, true, "spec", "paused")).To(Succeed())
+			Expect(k8sClient.Update(ctx, prometheus)).To(Succeed())
+			reconcileOnce()
+			Expect(expectAvailability(metav1.ConditionFalse, "InstanceNotRunning").Message).
+				To(ContainSubstring("reconciliation is paused"))
+			Expect(moduleCondition(module, readyType)).To(Equal(ready))
+
+			unstructured.RemoveNestedField(prometheus.Object, "spec", "paused")
+			Expect(k8sClient.Update(ctx, prometheus)).To(Succeed())
+			unstructured.RemoveNestedField(prometheus.Object, "status", "availableReplicas")
+			setAvailableCondition := func(observedGeneration int64) {
+				Expect(unstructured.SetNestedSlice(prometheus.Object, []interface{}{
+					map[string]interface{}{"type": "Available", "status": "True", "observedGeneration": observedGeneration},
+				}, "status", "conditions")).To(Succeed())
+				Expect(k8sClient.Status().Update(ctx, prometheus)).To(Succeed())
+				reconcileOnce()
+				Expect(moduleCondition(module, readyType)).To(Equal(ready))
+			}
+			generation := prometheus.GetGeneration()
+			Expect(generation).To(BeNumerically(">", 1))
+			setAvailableCondition(generation - 1)
+			Expect(expectAvailability(metav1.ConditionFalse, "InstanceNotRunning").Message).
+				To(ContainSubstring("availability condition is stale"))
+
+			setAvailableCondition(generation)
+			expectAvailability(metav1.ConditionTrue, "Available")
+		})
 	})
 })
 
@@ -551,7 +686,9 @@ var _ = Describe("TrustyAI Module Reconciler", func() {
 // outcomes without depending on what the shared envtest cluster installs.
 type dependencyStopClient struct {
 	client.Client
-	mapper meta.RESTMapper
+	mapper           meta.RESTMapper
+	listErr          error
+	prometheusListed bool
 }
 
 func (s *dependencyStopClient) RESTMapper() meta.RESTMapper { return s.mapper }
@@ -560,7 +697,8 @@ func (s *dependencyStopClient) List(ctx context.Context, list client.ObjectList,
 	if unstructuredList, ok := list.(*unstructured.UnstructuredList); ok {
 		gvk := unstructuredList.GroupVersionKind()
 		if gvk.Group == "monitoring.coreos.com" && (gvk.Kind == "Prometheus" || gvk.Kind == "PrometheusList") {
-			return errors.NewNotFound(schema.GroupResource{Group: gvk.Group, Resource: "prometheuses"}, "")
+			s.prometheusListed = true
+			return s.listErr
 		}
 	}
 
