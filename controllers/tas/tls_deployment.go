@@ -31,12 +31,14 @@ var ownedAppEnvNames = map[string]bool{
 // ensureTASTLSDeployment upgrades old native-TLS pods and refreshes both proxies
 // when the effective cluster policy changes. Changes to a PodTemplate roll pods;
 // API-server defaulted fields must not cause a rollout on every reconciliation.
-func (r *TrustyAIServiceReconciler) ensureTASTLSDeployment(ctx context.Context, owner *trustyaiv1.TrustyAIService, current, desired *appsv1.Deployment) error {
+// When deferSchedule is true (migration removal deferred), SERVICE_METRICS_SCHEDULE
+// is left unchanged so a schedule edit cannot restart the migrating pod.
+func (r *TrustyAIServiceReconciler) ensureTASTLSDeployment(ctx context.Context, owner *trustyaiv1.TrustyAIService, current, desired *appsv1.Deployment, deferSchedule bool) error {
 	if !metav1.IsControlledBy(current, owner) {
 		return fmt.Errorf("refusing to change TLS on unowned Deployment %s/%s", current.Namespace, current.Name)
 	}
 	before := current.DeepCopy()
-	if err := applyTASTLSDeployment(current, desired); err != nil {
+	if err := applyTASTLSDeployment(current, desired, deferSchedule); err != nil {
 		return err
 	}
 	if reflect.DeepEqual(before.Spec.Template, current.Spec.Template) {
@@ -45,7 +47,7 @@ func (r *TrustyAIServiceReconciler) ensureTASTLSDeployment(ctx context.Context, 
 	return r.Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
-func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
+func applyTASTLSDeployment(current, desired *appsv1.Deployment, deferSchedule bool) error {
 	app, wantedApp := serviceContainer(current), serviceContainer(desired)
 	if app == nil || wantedApp == nil {
 		return fmt.Errorf("TAS service container missing while configuring TLS")
@@ -53,12 +55,20 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 	wanted := map[string]corev1.EnvVar{}
 	for _, env := range wantedApp.Env {
 		if ownedAppEnvNames[env.Name] {
+			if deferSchedule && env.Name == "SERVICE_METRICS_SCHEDULE" {
+				continue
+			}
 			wanted[env.Name] = env
 		}
 	}
 	seen := map[string]bool{}
 	envs := make([]corev1.EnvVar, 0, len(app.Env))
 	for _, env := range app.Env {
+		if deferSchedule && env.Name == "SERVICE_METRICS_SCHEDULE" {
+			envs = append(envs, env)
+			seen[env.Name] = true
+			continue
+		}
 		if !ownedAppEnvNames[env.Name] {
 			envs = append(envs, env)
 			continue
@@ -70,6 +80,9 @@ func applyTASTLSDeployment(current, desired *appsv1.Deployment) error {
 	}
 	for _, env := range wantedApp.Env {
 		if ownedAppEnvNames[env.Name] && !seen[env.Name] {
+			if deferSchedule && env.Name == "SERVICE_METRICS_SCHEDULE" {
+				continue
+			}
 			envs = append(envs, env)
 			seen[env.Name] = true
 		}

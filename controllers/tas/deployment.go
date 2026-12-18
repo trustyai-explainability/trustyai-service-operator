@@ -343,13 +343,14 @@ func (r *TrustyAIServiceReconciler) ensureDeployment(ctx context.Context, instan
 	// Keep migration settings and the ConfigMap tuning reference in sync with the
 	// CR, in both directions. ConfigMap data updates are intentionally left for a
 	// manual Deployment restart.
+	deferMigrationRemoval := deploymentHasMigration(deploy) && !instance.IsMigration() && !deploymentRolloutComplete(deploy)
 	if instance.IsMigration() || deploymentHasMigration(deploy) || instance.Spec.Storage.IsDatabaseTuningSet() || deploymentHasDatabaseTuning(deploy) {
 		if deploymentMigrationChanged(deploy, desired) || databaseTuningDeploymentChanged(deploy, desired) {
 			// Removing the migration settings restarts the pod. Wait until the current
 			// rollout is ready so a migration that is still copying data is not killed.
 			// No requeue is needed: the controller owns the Deployment, so its status
 			// change triggers the next reconcile.
-			if deploymentHasMigration(deploy) && !instance.IsMigration() && !deploymentRolloutComplete(deploy) {
+			if deferMigrationRemoval {
 				log.FromContext(ctx).Info("Deployment is still rolling out. Deferring removal of migration settings.", "deployment", deploy.Name)
 			} else {
 				return r.updateDeployment(ctx, instance, image, caBundle)
@@ -359,8 +360,10 @@ func (r *TrustyAIServiceReconciler) ensureDeployment(ctx context.Context, instan
 
 	// A manager restart must refresh TLS on existing workloads, not only new ones.
 	// Patch only TLS-owned fields so manual rollout annotations and storage
-	// settings are not overwritten by a routine profile change.
-	if err := r.ensureTASTLSDeployment(ctx, instance, deploy, desired); err != nil {
+	// settings are not overwritten by a routine profile change. When migration
+	// removal is deferred, also skip schedule convergence so an unrelated
+	// metrics.schedule edit cannot replace the migrating pod.
+	if err := r.ensureTASTLSDeployment(ctx, instance, deploy, desired, deferMigrationRemoval); err != nil {
 		return err
 	}
 	// The caller reconciles the policy before legacy workloads enter its selector.

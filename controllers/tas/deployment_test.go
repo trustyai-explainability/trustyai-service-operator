@@ -1030,7 +1030,7 @@ var _ = Describe("TrustyAI operator", func() {
 			legacy := release35(instance, caBundle)
 			desired, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(applyTASTLSDeployment(legacy, desired)).To(Succeed())
+			Expect(applyTASTLSDeployment(legacy, desired, false)).To(Succeed())
 			Expect(images(legacy)["trustyai-service"]).To(Equal(oldServiceImage), "the TLS patch keeps the old image")
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 

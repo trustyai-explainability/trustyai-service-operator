@@ -140,7 +140,7 @@ func TestTASTLSDeploymentRejectsForeignOwner(t *testing.T) {
 	current.Name, current.Namespace = owner.Name, owner.Namespace
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(current).Build()
 	r := &TrustyAIServiceReconciler{Client: c, Scheme: scheme}
-	if err := r.ensureTASTLSDeployment(ctx, owner, current, current.DeepCopy()); err == nil {
+	if err := r.ensureTASTLSDeployment(ctx, owner, current, current.DeepCopy(), false); err == nil {
 		t.Fatal("unowned Deployment must not be changed")
 	}
 }
@@ -181,11 +181,51 @@ func TestApplyTASTLSDeploymentConvergesMetricsSchedule(t *testing.T) {
 	if !found {
 		t.Fatal("desired render missing SERVICE_METRICS_SCHEDULE")
 	}
-	if err := applyTASTLSDeployment(current, desired); err != nil {
+	if err := applyTASTLSDeployment(current, desired, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := foundEnvValue(serviceContainer(current).Env, "SERVICE_METRICS_SCHEDULE"); got != "5s" {
 		t.Fatalf("SERVICE_METRICS_SCHEDULE=%q want 5s", got)
+	}
+}
+
+func TestApplyTASTLSDeploymentDefersScheduleDuringMigrationRemoval(t *testing.T) {
+	ctx := context.Background()
+	scheme, owner := tasNetworkPolicyFixture(t)
+	owner.Spec.Storage.Format = STORAGE_DATABASE
+	owner.Spec.Storage.DatabaseConfigurations = "db"
+	owner.Spec.Storage.Folder = "/data"
+	owner.Spec.Storage.Size = "1Gi"
+	owner.Spec.Data.Filename = "data.json"
+	owner.Spec.Data.Format = "CSV"
+	owner.Spec.Metrics.Schedule = "5s"
+	r := tasTLSDeploymentReconciler(t, scheme)
+	migrating, err := r.createDeploymentObject(ctx, owner, testTrustAIServiceImage, CustomCertificatesBundle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := owner.DeepCopy()
+	finished.Spec.Storage.Folder = ""
+	finished.Spec.Data.Filename = ""
+	finished.Spec.Metrics.Schedule = "10s"
+	desired, err := r.createDeploymentObject(ctx, finished, testTrustAIServiceImage, CustomCertificatesBundle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := foundEnvValue(serviceContainer(desired).Env, "SERVICE_METRICS_SCHEDULE"); got != "10s" {
+		t.Fatalf("desired schedule=%q want 10s", got)
+	}
+	current := migrating.DeepCopy()
+	before := foundEnvValue(serviceContainer(current).Env, "SERVICE_METRICS_SCHEDULE")
+	if err := applyTASTLSDeployment(current, desired, true); err != nil {
+		t.Fatal(err)
+	}
+	app := serviceContainer(current)
+	if got := foundEnvValue(app.Env, "SERVICE_METRICS_SCHEDULE"); got != before {
+		t.Fatalf("deferred schedule rewrite changed %q to %q", before, got)
+	}
+	if app.StartupProbe == nil || !containerHasMigrationEnv(app) {
+		t.Fatal("migration settings must remain while schedule convergence is deferred")
 	}
 }
 
@@ -226,7 +266,7 @@ func TestApplyTASTLSDeploymentPreservesStartupProbeDuringDeferredMigration(t *te
 		t.Fatal("non-migration desired render must not set a startup probe")
 	}
 	current := migrating.DeepCopy()
-	if err := applyTASTLSDeployment(current, desired); err != nil {
+	if err := applyTASTLSDeployment(current, desired, true); err != nil {
 		t.Fatal(err)
 	}
 	app := serviceContainer(current)
@@ -252,7 +292,7 @@ func TestApplyTASTLSDeploymentClearsOrphanStartupProbe(t *testing.T) {
 	serviceContainer(current).StartupProbe = &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/q/health/live"}},
 	}
-	if err := applyTASTLSDeployment(current, desired); err != nil {
+	if err := applyTASTLSDeployment(current, desired, false); err != nil {
 		t.Fatal(err)
 	}
 	if serviceContainer(current).StartupProbe != nil {
