@@ -38,6 +38,13 @@ const kueueWorkloadReasonInadmissible = "Inadmissible"
 // failure on every reconcile.
 const annotationKueueFailedWorkloadEventReported = "trustyai.opendatahub.io/evalhub-kueue-failed-workload-reported"
 
+// annotationKueueFailureRejected records a benchmark identity (the benchmark_id annotation, or the
+// legacy label fallback used by benchmarkIDFromJob) that EvalHub rejected as an identity mismatch
+// for the owning Job. While the Job's benchmark identity equals the stored value the report is
+// terminal for that identity and is not retried; a corrected benchmark_id annotation changes the
+// identity and re-enables a new attempt.
+const annotationKueueFailureRejected = "trustyai.opendatahub.io/evalhub-kueue-failure-rejected"
+
 // messageCodeGPUUnavailable is sent to EvalHub when Kueue cannot admit a workload because GPU
 // resources required by the adapter are not available in the requested queue.
 const messageCodeGPUUnavailable = "gpu_unavailable"
@@ -312,12 +319,23 @@ func (r *EvalHubEvaluationFailedKueueWorkloadsReconciler) Reconcile(ctx context.
 	}
 
 	providerID := job.Labels[evalHubProviderIDLabel]
-	benchmarkID := strings.TrimSpace(job.Annotations[evalHubBenchmarkIDAnnotation])
+	benchmarkID := benchmarkIDFromJob(&job)
 	if providerID == "" || benchmarkID == "" {
 		log.V(1).Info("skip EvalHub POST: missing provider_id label or benchmark_id metadata on Job",
 			append(evaluationFailedKueueWorkloadsLogFields(), "action", "skip_missing_label",
 				"workload", wl.Name, "job", job.Name, "namespace", job.Namespace)...)
 		return ctrl.Result{}, nil
+	}
+	// A previous attempt was rejected as an identity mismatch for this exact benchmark
+	// identity (typically a sanitized label fallback). The outcome is terminal for the
+	// current identity; only a corrected benchmark_id annotation re-enables an attempt.
+	// This reconciler watches Workloads only, so a corrected annotation on the Job cannot
+	// trigger an immediate reconcile; requeue slowly to pick it up.
+	if rejected := strings.TrimSpace(job.Annotations[annotationKueueFailureRejected]); rejected != "" && rejected == benchmarkID {
+		log.V(1).Info("skip EvalHub POST: benchmark identity previously rejected as an identity mismatch; a corrected benchmark_id annotation re-enables the report",
+			append(evaluationFailedKueueWorkloadsLogFields(), "action", "skip_benchmark_rejected",
+				"workload", wl.Name, "job", job.Name, "namespace", job.Namespace, "benchmarkID", benchmarkID)...)
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 
 	benchmarkIndex := benchmarkIndexFromJob(&job)
@@ -338,15 +356,38 @@ func (r *EvalHubEvaluationFailedKueueWorkloadsReconciler) Reconcile(ctx context.
 
 	failureMsg, failureCode := classifyKueueAdmissionFailure(&job, cond)
 
-	if err := postEvalHubBenchmarkFailed(ctx, r.RESTConfig, baseURL, job.Namespace, jobID, providerID, benchmarkID, benchmarkIndex, failureMsg, failureCode); err != nil && !errors.Is(err, errEvalHubReportAlreadyTerminal) {
-		if errors.Is(err, errEvalHubReportSuperseded) {
+	report := evalHubFailureRequest{
+		JobID: jobID, ProviderID: providerID, BenchmarkID: benchmarkID,
+		BenchmarkIndex: benchmarkIndex, Message: failureMsg,
+	}
+	if err := postEvalHubBenchmarkFailed(ctx, r.RESTConfig, baseURL, job.Namespace, report, failureCode); err != nil && !errors.Is(err, errEvalHubReportAlreadyTerminal) {
+		switch {
+		case errors.Is(err, errEvalHubReportSuperseded):
+			// EvalHub declined the report; do not retry it.
 			return ctrl.Result{}, nil
+		case errors.Is(err, errEvalHubFailureReportRejected):
+			// Permanent identity mismatch for this benchmark identity; persist the
+			// rejected identity so the workload is not re-posted on every reconcile.
+			// A corrected benchmark_id annotation changes the identity and re-enables
+			// the report. Transport failures keep the 30s requeue below.
+			log.Error(err, "EvalHub rejected the failure report identity; treating it as terminal for the current benchmark identity",
+				append(evaluationFailedKueueWorkloadsLogFields(), "action", "post_events_rejected",
+					"workload", wl.Name, "workloadNamespace", wl.Namespace, "queue", wl.Spec.QueueName,
+					"job", job.Name, "evalJobID", jobID, "benchmarkID", benchmarkID)...)
+			if patchErr := r.recordBenchmarkIdentityRejection(ctx, &job, benchmarkID); patchErr != nil {
+				log.Error(patchErr, "failed to record benchmark identity rejection on Job",
+					append(evaluationFailedKueueWorkloadsLogFields(), "action", "record_rejection_failed",
+						"job", job.Name, "namespace", job.Namespace)...)
+				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			}
+			return ctrl.Result{RequeueAfter: time.Minute}, nil
+		default:
+			log.Error(err, "failed to post EvalHub benchmark failure event for Kueue workload",
+				append(evaluationFailedKueueWorkloadsLogFields(), "action", "post_events_failed",
+					"workload", wl.Name, "workloadNamespace", wl.Namespace, "queue", wl.Spec.QueueName,
+					"job", job.Name, "evalJobID", jobID)...)
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
-		log.Error(err, "failed to post EvalHub benchmark failure event for Kueue workload",
-			append(evaluationFailedKueueWorkloadsLogFields(), "action", "post_events_failed",
-				"workload", wl.Name, "workloadNamespace", wl.Namespace, "queue", wl.Spec.QueueName,
-				"job", job.Name, "evalJobID", jobID)...)
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
 	// Annotate the Workload first so that retries hit workloadFailedEventAlreadyReported
@@ -385,6 +426,19 @@ func (r *EvalHubEvaluationFailedKueueWorkloadsReconciler) annotateWorkloadReport
 	}
 	wl.Annotations[annotationKueueFailedWorkloadEventReported] = "true"
 	return r.Patch(ctx, wl, client.MergeFrom(patchBase))
+}
+
+// recordBenchmarkIdentityRejection persists the benchmark identity EvalHub rejected as an identity
+// mismatch on the owning Job. While the Job's benchmark identity (the benchmark_id annotation, or
+// the legacy label fallback) equals the stored value, later reconciles skip the report; correcting
+// the benchmark_id annotation changes the identity and allows a new attempt.
+func (r *EvalHubEvaluationFailedKueueWorkloadsReconciler) recordBenchmarkIdentityRejection(ctx context.Context, job *batchv1.Job, benchmarkID string) error {
+	base := job.DeepCopy()
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[annotationKueueFailureRejected] = benchmarkID
+	return r.Patch(ctx, job, client.MergeFrom(base))
 }
 
 // patchJobFailureLabels stamps the owning Job with evaluation-phase=Failed and sets the evaluation-status

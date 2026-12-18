@@ -9,7 +9,10 @@ package evalhub
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -145,6 +148,43 @@ func TestKueueReconciler_Eviction_EmitsEventAndPatchesJobAndWorkload(t *testing.
 	assert.True(t, workloadAnnotated, "Workload should be annotated as reported")
 }
 
+func TestKueueReconciler_ResolvesBenchmarkID(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		annotation string
+		label      string
+		expected   string
+	}{
+		{"canonical annotation", "lcb:codegeneration_v6", "lcb-codegeneration_v6", "lcb:codegeneration_v6"},
+		{"legacy label", "", "arc_easy", "arc_easy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, requests := capturingEvalHubServer(t)
+			job := evalHubEvaluationJob("eval-job-kueue-id", "tenant-ns", map[string]string{
+				evalHubInstanceNameLabel: "evalhub-1", evalHubInstanceNamespaceLabel: "control-ns",
+				evalHubBenchmarkIDLabel: tc.label,
+			})
+			if tc.annotation == "" {
+				delete(job.Annotations, evalHubBenchmarkIDAnnotation)
+			} else {
+				job.Annotations[evalHubBenchmarkIDAnnotation] = tc.annotation
+			}
+			wl := inadmissibleWorkload("wl-kueue-id", job.Namespace, job.Name, job.UID, "insufficient quota")
+			eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
+			fc := fake.NewClientBuilder().WithScheme(kueueLifecycleScheme(t)).WithObjects(eh, job, wl).Build()
+			r, _ := buildKueueReconciler(fc, job.Namespace)
+			result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wl)})
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{}, result)
+			require.Len(t, requests, 1)
+			event := (<-requests).BenchmarkStatusEvent
+			require.NotNil(t, event)
+			assert.Equal(t, tc.expected, event.ID)
+			assert.Empty(t, event.Precondition)
+		})
+	}
+}
+
 func TestKueueReconciler_AlreadyRecordedFailure_PromotesWithoutRepost(t *testing.T) {
 	srv, requests := evalHubJobStateServer(t, `{"message":"The job can not be failed because it is 'failed'."}`, "failed")
 	job := evalHubEvaluationJob("eval-job-kueue-recorded", "tenant-ns", map[string]string{
@@ -209,4 +249,81 @@ func TestKueueReconciler_TerminalConflictOutcomes(t *testing.T) {
 			assert.Empty(t, rec.Events)
 		})
 	}
+
+}
+
+// TestKueueReconciler_IdentityMismatchRejectionIsTerminalUntilBenchmarkIDCorrected verifies that a
+// benchmark identity EvalHub rejects as an identity mismatch (typically a sanitized label fallback
+// without the benchmark_id annotation) is not re-posted on every reconcile, that the outcome is
+// terminal for the current identity, and that a corrected benchmark_id annotation re-enables the
+// report. The legacy label fallback remains usable when EvalHub accepts the identity.
+func TestKueueReconciler_IdentityMismatchRejectionIsTerminalUntilBenchmarkIDCorrected(t *testing.T) {
+	requests := make(chan statusEventPayload, 5)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+			return
+		}
+		var payload statusEventPayload
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests <- payload
+		if payload.BenchmarkStatusEvent != nil && payload.BenchmarkStatusEvent.ID == "inspect/docvqa" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"message_code":"invalid_benchmark","message":"benchmark selection does not match"}`)
+	}))
+	defer srv.Close()
+
+	job := evalHubEvaluationJob("eval-job-kueue-reject", "tenant-ns", map[string]string{
+		evalHubInstanceNameLabel:      "evalhub-1",
+		evalHubInstanceNamespaceLabel: "control-ns",
+		evalHubBenchmarkIDLabel:       "inspect-docvqa", // sanitized value EvalHub does not recognise
+	})
+	delete(job.Annotations, evalHubBenchmarkIDAnnotation)
+	wl := inadmissibleWorkload("wl-reject", job.Namespace, job.Name, job.UID, "insufficient quota")
+	eh := readyEvalHubCR("evalhub-1", "control-ns", srv.URL)
+	fc := fake.NewClientBuilder().WithScheme(kueueLifecycleScheme(t)).WithObjects(eh, job, wl).Build()
+	r, rec := buildKueueReconciler(fc, job.Namespace)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wl)}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, time.Minute, result.RequeueAfter)
+	require.Len(t, requests, 1)
+	assert.Equal(t, "inspect-docvqa", (<-requests).BenchmarkStatusEvent.ID)
+	var persisted batchv1.Job
+	require.NoError(t, fc.Get(context.Background(), client.ObjectKeyFromObject(job), &persisted))
+	assert.Equal(t, "inspect-docvqa", persisted.Annotations[annotationKueueFailureRejected])
+	assert.NotContains(t, persisted.Annotations, annotationFailureReported)
+	assert.NotEqual(t, labelEvaluationPhaseFailed, persisted.Labels[labelEvaluationPhase])
+	assert.Empty(t, rec.Events)
+
+	// The rejected identity is terminal for the current identity; no re-POST.
+	result, err = r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, time.Minute, result.RequeueAfter)
+	assert.Empty(t, requests)
+
+	// A corrected benchmark_id annotation changes the identity and re-enables the report.
+	var stored batchv1.Job
+	require.NoError(t, fc.Get(context.Background(), client.ObjectKeyFromObject(job), &stored))
+	stored.Annotations[evalHubBenchmarkIDAnnotation] = "inspect/docvqa"
+	require.NoError(t, fc.Update(context.Background(), &stored))
+	result, err = r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{}, result)
+	require.Len(t, requests, 1)
+	assert.Equal(t, "inspect/docvqa", (<-requests).BenchmarkStatusEvent.ID)
+	var finalJob batchv1.Job
+	require.NoError(t, fc.Get(context.Background(), client.ObjectKeyFromObject(job), &finalJob))
+	assert.Equal(t, labelEvaluationPhaseFailed, finalJob.Labels[labelEvaluationPhase])
+	var finalWorkload kueue.Workload
+	require.NoError(t, fc.Get(context.Background(), client.ObjectKeyFromObject(wl), &finalWorkload))
+	assert.Equal(t, "true", finalWorkload.Annotations[annotationKueueFailedWorkloadEventReported])
+	assert.Len(t, rec.Events, 1)
 }
