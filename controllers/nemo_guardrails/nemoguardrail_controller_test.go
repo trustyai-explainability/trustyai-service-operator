@@ -678,6 +678,64 @@ var _ = Describe("NemoGuardrails Controller", func() {
 		}, time.Second*10, time.Millisecond*100).Should(HaveKeyWithValue("node-type", "guardrails"))
 	})
 
+	It("should set the manifest discoverability annotation on the CR", func() {
+		controllerReconciler := &NemoGuardrailsReconciler{
+			Client:    k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Namespace: operatorNamespace,
+		}
+		_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Checking if the CR has the manifest URL annotation")
+		expectedURL := "https://" + resourceName + "." + namespace + ".svc" + manifestAdminPort + manifestPath
+		Eventually(func() string {
+			nemo := &nemoguardrailsv1alpha1.NemoGuardrails{}
+			err := k8sClient.Get(ctx, typeNamespacedName, nemo)
+			if err != nil {
+				return ""
+			}
+			return nemo.Annotations[manifestAnnotationKey]
+		}, time.Second*10, time.Millisecond*100).Should(Equal(expectedURL))
+	})
+
+	It("should keep the manifest annotation stable across reconciles", func() {
+		controllerReconciler := &NemoGuardrailsReconciler{
+			Client:    k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Namespace: operatorNamespace,
+		}
+
+		By("Performing initial reconciliation")
+		_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		var initialURL string
+		Eventually(func() string {
+			nemo := &nemoguardrailsv1alpha1.NemoGuardrails{}
+			err := k8sClient.Get(ctx, typeNamespacedName, nemo)
+			if err != nil {
+				return ""
+			}
+			initialURL = nemo.Annotations[manifestAnnotationKey]
+			return initialURL
+		}, time.Second*10, time.Millisecond*100).ShouldNot(BeEmpty())
+
+		By("Reconciling again without any changes")
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, nemo)).To(Succeed())
+		Expect(nemo.Annotations[manifestAnnotationKey]).To(Equal(initialURL))
+	})
+
 	It("should create a ServiceAccount and ClusterRoleBinding and delete them when the instance is deleted", func() {
 		controllerReconciler := &NemoGuardrailsReconciler{
 			Client:    k8sClient,
@@ -894,6 +952,89 @@ var _ = Describe("NemoGuardrails Controller", func() {
 			err := k8sClient.Get(ctx, routeKey, route)
 			return errors.IsNotFound(err)
 		}, time.Second*10, time.Millisecond*250).Should(BeTrue())
+	})
+
+	It("should use the admin proxy port for an authenticated manifest url", func() {
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      resourceName,
+				Namespace: namespace,
+				Annotations: map[string]string{
+					constants.AuthAnnotationKey: "true",
+				},
+			},
+		}
+		Expect(buildManifestURL(nemo, namespace)).To(Equal(
+			"https://" + resourceName + "." + namespace + ".svc" +
+				manifestAdminPort + manifestPath,
+		))
+	})
+
+	It("should use the direct Service URL for an unauthenticated manifest URL", func() {
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      resourceName,
+				Namespace: namespace,
+			},
+		}
+		Expect(buildManifestURL(nemo, namespace)).To(Equal(
+			"http://" + resourceName + "." + namespace + ".svc" + manifestPath,
+		))
+	})
+
+	It("should use the prefixed Service identity for a cross-namespace workload", func() {
+		infraNamespace := "redhat-ai-gateway-infra"
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      resourceName,
+				Namespace: namespace,
+				Annotations: map[string]string{
+					constants.AuthAnnotationKey: "true",
+				},
+			},
+		}
+		identity := newWorkloadIdentity(nemo, infraNamespace)
+		Expect(identity.Name).NotTo(Equal(resourceName))
+		Expect(buildManifestURL(nemo, infraNamespace)).To(Equal(
+			"https://" + identity.Name + "." + infraNamespace + ".svc" +
+				manifestAdminPort + manifestPath,
+		))
+	})
+
+	It("should derive the written manifest URL from the live CR auth annotation", func() {
+		controllerReconciler := &NemoGuardrailsReconciler{
+			Client:    k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Namespace: operatorNamespace,
+		}
+
+		By("Starting from an auth-enabled CR with no manifest annotation")
+		nemo := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, nemo)).To(Succeed())
+		Expect(nemo.Annotations[constants.AuthAnnotationKey]).To(Equal("true"))
+		delete(nemo.Annotations, manifestAnnotationKey)
+		Expect(k8sClient.Update(ctx, nemo)).To(Succeed())
+
+		By("Disabling auth on the live object while keeping auth=true in memory")
+		Expect(k8sClient.Get(ctx, typeNamespacedName, nemo)).To(Succeed())
+		inMemory := nemo.DeepCopy()
+		inMemory.Annotations[constants.AuthAnnotationKey] = "true"
+		delete(inMemory.Annotations, manifestAnnotationKey)
+
+		nemo.Annotations[constants.AuthAnnotationKey] = "false"
+		Expect(k8sClient.Update(ctx, nemo)).To(Succeed())
+
+		By("ensureManifestAnnotation should write the unauthenticated URL from the live CR")
+		Expect(controllerReconciler.ensureManifestAnnotation(ctx, inMemory, namespace)).To(Succeed())
+		expectedURL := "http://" + resourceName + "." + namespace + ".svc" + manifestPath
+		Expect(inMemory.Annotations[manifestAnnotationKey]).To(Equal(expectedURL))
+		// Validated in-memory auth must not be overwritten by the live CR copy-back.
+		Expect(inMemory.Annotations[constants.AuthAnnotationKey]).To(Equal("true"))
+
+		live := &nemoguardrailsv1alpha1.NemoGuardrails{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, live)).To(Succeed())
+		Expect(live.Annotations[manifestAnnotationKey]).To(Equal(expectedURL))
+		Expect(live.Annotations[constants.AuthAnnotationKey]).To(Equal("false"))
 	})
 })
 
