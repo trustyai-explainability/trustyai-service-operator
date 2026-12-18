@@ -536,7 +536,7 @@ var _ = Describe("TrustyAI operator", func() {
 
 			envVar = foundEnvVar(trustyaiServiceContainer.Env, "SERVICE_METRICS_SCHEDULE")
 			Expect(envVar).NotTo(BeNil(), "Env var SERVICE_METRICS_SCHEDULE not found")
-			Expect(envVar.Value).To(Equal("5"))
+			Expect(envVar.Value).To(Equal("5s"))
 
 			envVar = foundEnvVar(trustyaiServiceContainer.Env, "QUARKUS_HIBERNATE_ORM_ACTIVE")
 			Expect(envVar).NotTo(BeNil(), "Env var QUARKUS_HIBERNATE_ORM_ACTIVE not found")
@@ -624,7 +624,7 @@ var _ = Describe("TrustyAI operator", func() {
 
 			envVar = foundEnvVar(trustyaiServiceContainer.Env, "SERVICE_METRICS_SCHEDULE")
 			Expect(envVar).NotTo(BeNil(), "Env var SERVICE_METRICS_SCHEDULE not found")
-			Expect(envVar.Value).To(Equal("5"))
+			Expect(envVar.Value).To(Equal("5s"))
 
 			envVar = foundEnvVar(trustyaiServiceContainer.Env, "QUARKUS_HIBERNATE_ORM_ACTIVE")
 			Expect(envVar).NotTo(BeNil(), "Env var QUARKUS_HIBERNATE_ORM_ACTIVE not found")
@@ -757,7 +757,7 @@ var _ = Describe("TrustyAI operator", func() {
 
 			envVar = foundEnvVar(trustyaiServiceContainer.Env, "SERVICE_METRICS_SCHEDULE")
 			Expect(envVar).NotTo(BeNil(), "Env var SERVICE_METRICS_SCHEDULE not found")
-			Expect(envVar.Value).To(Equal("5"))
+			Expect(envVar.Value).To(Equal("5s"))
 
 			envVar = foundEnvVar(trustyaiServiceContainer.Env, "QUARKUS_HIBERNATE_ORM_ACTIVE")
 			Expect(envVar).NotTo(BeNil(), "Env var QUARKUS_HIBERNATE_ORM_ACTIVE not found")
@@ -1070,7 +1070,7 @@ var _ = Describe("TrustyAI operator", func() {
 			Expect(*count).To(Equal(counters{}))
 		})
 
-		It("converges a duration-form SERVICE_METRICS_SCHEDULE without a full re-render", func() {
+		It("converges a bare-integer SERVICE_METRICS_SCHEDULE without a full re-render", func() {
 			instance := createDefaultPVCCustomResource("trusty-ns-a-6-upgrade-metrics")
 			count, caBundle := setup(instance.Namespace, instance)
 			current, err := reconciler.createDeploymentObject(ctx, instance, testTrustAIServiceImage, caBundle)
@@ -1078,7 +1078,8 @@ var _ = Describe("TrustyAI operator", func() {
 			app := serviceContainer(current)
 			for i := range app.Env {
 				if app.Env[i].Name == "SERVICE_METRICS_SCHEDULE" {
-					app.Env[i].Value = "5s"
+					// Leftover from the incorrect integer-only conversion.
+					app.Env[i].Value = "5"
 					break
 				}
 			}
@@ -1095,7 +1096,7 @@ var _ = Describe("TrustyAI operator", func() {
 					break
 				}
 			}
-			Expect(got).To(Equal("5"))
+			Expect(got).To(Equal("5s"))
 
 			settled := *count
 			Expect(reconciler.ensureDeployment(ctx, instance, caBundle, false)).To(Succeed())

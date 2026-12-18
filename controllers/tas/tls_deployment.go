@@ -15,8 +15,9 @@ import (
 
 // ownedAppEnvNames are application-container env vars the TLS/topology
 // patch converges on existing Deployments without a full re-render.
-// SERVICE_METRICS_SCHEDULE is included so a duration-form value such as
-// "5s" (from an older operator) is rewritten to integer seconds for Python.
+// SERVICE_METRICS_SCHEDULE is included so a bare integer leftover (e.g. "5"
+// from an earlier incorrect conversion) is rewritten to a Python-accepted
+// form such as "5s".
 var ownedAppEnvNames = map[string]bool{
 	"TLS_POLICY": true, "TLS_REQUIRED": true, "TLS_CERT_FILE": true,
 	"TLS_KEY_FILE": true, "TLS_MIN_VERSION": true, "TLS_CIPHERS": true,

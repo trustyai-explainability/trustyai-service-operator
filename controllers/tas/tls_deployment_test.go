@@ -164,12 +164,16 @@ func TestApplyTASTLSDeploymentConvergesMetricsSchedule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := foundEnvValue(serviceContainer(desired).Env, "SERVICE_METRICS_SCHEDULE"); got != "5s" {
+		t.Fatalf("desired SERVICE_METRICS_SCHEDULE=%q want 5s", got)
+	}
 	current := desired.DeepCopy()
 	app := serviceContainer(current)
 	found := false
 	for i := range app.Env {
 		if app.Env[i].Name == "SERVICE_METRICS_SCHEDULE" {
-			app.Env[i].Value = "5s"
+			// Leftover from the incorrect integer-only conversion.
+			app.Env[i].Value = "5"
 			found = true
 			break
 		}
@@ -180,16 +184,18 @@ func TestApplyTASTLSDeploymentConvergesMetricsSchedule(t *testing.T) {
 	if err := applyTASTLSDeployment(current, desired); err != nil {
 		t.Fatal(err)
 	}
-	got := ""
-	for _, env := range serviceContainer(current).Env {
-		if env.Name == "SERVICE_METRICS_SCHEDULE" {
-			got = env.Value
-			break
+	if got := foundEnvValue(serviceContainer(current).Env, "SERVICE_METRICS_SCHEDULE"); got != "5s" {
+		t.Fatalf("SERVICE_METRICS_SCHEDULE=%q want 5s", got)
+	}
+}
+
+func foundEnvValue(envs []corev1.EnvVar, name string) string {
+	for _, env := range envs {
+		if env.Name == name {
+			return env.Value
 		}
 	}
-	if got != "5" {
-		t.Fatalf("SERVICE_METRICS_SCHEDULE=%q want 5", got)
-	}
+	return ""
 }
 
 func TestApplyTASTLSDeploymentPreservesStartupProbeDuringDeferredMigration(t *testing.T) {

@@ -33,26 +33,45 @@ const (
 	caBundleName           = "odh-trusted-ca-bundle"
 )
 
-// metricsScheduleSeconds converts CR metrics.schedule (Quarkus-style "5s"/"5m"
-// or a bare integer) into whole seconds for the Python service, which only
-// accepts SERVICE_METRICS_SCHEDULE as an integer.
-func metricsScheduleSeconds(schedule string) string {
+// metricsScheduleForPython maps CR metrics.schedule into a SERVICE_METRICS_SCHEDULE
+// value the Python service accepts: ISO-8601 durations or integer+suffix forms
+// (30s, 5m, 2h, 1d). A bare integer such as "5" becomes "5s". Empty or invalid
+// values use the default "5s". Go-only durations (e.g. "1h30m") are normalized
+// to whole seconds with an "s" suffix.
+func metricsScheduleForPython(schedule string) string {
+	defaultSchedule := strconv.Itoa(defaultMetricsSchedule) + "s"
 	schedule = strings.TrimSpace(schedule)
 	if schedule == "" {
-		return strconv.Itoa(defaultMetricsSchedule)
+		return defaultSchedule
 	}
-	if secs, err := strconv.Atoi(schedule); err == nil && secs > 0 {
-		return strconv.Itoa(secs)
+	if secs, err := strconv.Atoi(schedule); err == nil {
+		if secs > 0 {
+			return strconv.Itoa(secs) + "s"
+		}
+		return defaultSchedule
+	}
+	// Pass through forms Python already accepts (digits + s/m/h/d).
+	if n := len(schedule); n >= 2 {
+		unit := schedule[n-1]
+		if unit == 's' || unit == 'm' || unit == 'h' || unit == 'd' {
+			if v, err := strconv.Atoi(schedule[:n-1]); err == nil && v > 0 {
+				return schedule
+			}
+		}
+	}
+	// Pass through ISO-8601 (Python uses isodate); Go cannot parse these.
+	if schedule[0] == 'P' || schedule[0] == 'p' {
+		return schedule
 	}
 	d, err := time.ParseDuration(schedule)
 	if err != nil || d <= 0 {
-		return strconv.Itoa(defaultMetricsSchedule)
+		return defaultSchedule
 	}
 	secs := int(d.Round(time.Second) / time.Second)
 	if secs < 1 {
 		secs = 1
 	}
-	return strconv.Itoa(secs)
+	return strconv.Itoa(secs) + "s"
 }
 
 type CustomCertificatesBundle struct {
@@ -100,7 +119,7 @@ func (r *TrustyAIServiceReconciler) createDeploymentObject(ctx context.Context, 
 		Instance:                 instance,
 		ServiceImage:             serviceImage,
 		KubeRBACProxyImage:       kubeRBACProxyImage,
-		Schedule:                 metricsScheduleSeconds(instance.Spec.Metrics.Schedule),
+		Schedule:                 metricsScheduleForPython(instance.Spec.Metrics.Schedule),
 		VolumeMountName:          volumeMountName,
 		PVCClaimName:             pvcName,
 		CustomCertificatesBundle: caBunble,
