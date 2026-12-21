@@ -1087,6 +1087,15 @@ func (r *EvalHubReconciler) createJobsServiceAccount(ctx context.Context, instan
 		return err
 	}
 
+	pipelinesRBName := normalizeDNS1123LabelValue(instance.Name + "-" + instance.Namespace + "-pipelines-access-rb")
+	if err := r.createJobRoleBinding(ctx, instance, pipelinesRBName, serviceAccountName, targetNamespace, rbacv1.RoleRef{
+		Kind:     "ClusterRole",
+		Name:     "trustyai-service-operator-evalhub-pipelines-access",
+		APIGroup: rbacv1.GroupName,
+	}); err != nil {
+		return err
+	}
+
 	// Create MLFlow access RoleBinding for the service SA in the target (tenant) namespace.
 	// EvalHub creates experiments scoped to the tenant workspace, so its SA needs
 	// mlflow.kubeflow.org/experiments permission there, not just in instance.Namespace.

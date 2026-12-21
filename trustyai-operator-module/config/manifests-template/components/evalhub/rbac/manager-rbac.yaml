@@ -269,6 +269,7 @@ rules:
   - trustyai-service-operator-evalhub-mlflow-jobs-access
   - trustyai-service-operator-evalhub-providers-access
   - trustyai-service-operator-evalhub-collections-access
+  - trustyai-service-operator-evalhub-pipelines-access
   verbs:
   - bind
 - apiGroups:
