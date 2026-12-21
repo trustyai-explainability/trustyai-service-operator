@@ -127,6 +127,15 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 
+	// ====== Enforce exposeRoute: false before any validation or readiness early return ================================
+	// A workload move can publish a Route in the desired namespace before status.workloadNamespace catches up, so clean
+	// the CR, previous, and desired namespaces. This runs ahead of status updates so their failures cannot skip it.
+	if nemoGuardrails.Spec.ExposeRoute != nil && !*nemoGuardrails.Spec.ExposeRoute {
+		if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails), r.workloadNamespace(nemoGuardrails)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// ====== Validate spec.allowedConsumers ============================================================================
 	if errs := validateAllowedConsumers(nemoGuardrails.Spec.AllowedConsumers); len(errs) > 0 {
 		msg := errs.ToAggregate().Error()
@@ -138,12 +147,6 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}); updateErr != nil {
 			utils.LogErrorUpdating(ctx, updateErr, "NemoGuardrails status", nemoGuardrails.Name, nemoGuardrails.Namespace)
 			return ctrl.Result{}, updateErr
-		}
-		// enforce exposeRoute: false, so an invalid selector cannot leave the server published.
-		if nemoGuardrails.Spec.ExposeRoute != nil && !*nemoGuardrails.Spec.ExposeRoute {
-			if err := r.deleteExposedRoute(ctx, nemoGuardrails, nemoGuardrails.Namespace, previousWorkloadNamespace(nemoGuardrails)); err != nil {
-				return ctrl.Result{}, err
-			}
 		}
 		return ctrl.Result{}, nil
 	}
@@ -242,11 +245,6 @@ func (r *NemoGuardrailsReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			})
 			if updateErr != nil {
 				return ctrl.Result{}, updateErr
-			}
-			if nemoGuardrails.Spec.ExposeRoute != nil && !*nemoGuardrails.Spec.ExposeRoute {
-				if err := r.deleteExposedRoute(ctx, nemoGuardrails, previousWorkloadNamespace(nemoGuardrails), nemoGuardrails.Namespace); err != nil {
-					return ctrl.Result{}, err
-				}
 			}
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
