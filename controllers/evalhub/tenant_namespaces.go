@@ -45,6 +45,12 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 	if err := r.cleanupStaleTenantResources(ctx, instance, activeTenants); err != nil {
 		return fmt.Errorf("clean up stale tenant resources: %w", err)
 	}
+	// Remove this instance's URL key from discovery ConfigMaps in namespaces that
+	// are no longer active tenants. Deletes the CM if it becomes empty.
+	if err := r.cleanupDiscoveryConfigMaps(ctx, instance, activeTenants); err != nil {
+		log.Error(err, "Failed to clean up discovery ConfigMaps")
+		return err
+	}
 	if err := r.createJobsServiceAccount(ctx, instance, instance.Namespace); err != nil {
 		return fmt.Errorf("create job ServiceAccount in EvalHub namespace: %w", err)
 	}
@@ -173,13 +179,6 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 			log.Error(err, "Failed to reconcile discovery ConfigMap in tenant namespace", "namespace", ns)
 			return err
 		}
-	}
-
-	// Remove this instance's URL key from discovery ConfigMaps in namespaces that
-	// are no longer active tenants. Deletes the CM if it becomes empty.
-	if err := r.cleanupDiscoveryConfigMaps(ctx, instance, activeTenants); err != nil {
-		log.Error(err, "Failed to clean up discovery ConfigMaps")
-		return err
 	}
 
 	return nil

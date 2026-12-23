@@ -2662,9 +2662,16 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 			binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 				Name: "former-dsp", Namespace: former, Labels: jobResourceLabels(evalHub, "former-dsp"),
 			}}
+			discovery := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: discoveryConfigMapName, Namespace: former,
+					Labels: map[string]string{discoveryConfigMapLabel: "true"},
+				},
+				Data: map[string]string{evalHub.Name + ".url": "https://evalhub.example"},
+			}
 			denied := errors.NewForbidden(rbacv1.Resource("rolebindings"), "pipelines-access", nil)
 			fc := fake.NewClientBuilder().WithScheme(scheme).
-				WithObjects(evalHub, account, binding,
+				WithObjects(evalHub, account, binding, discovery,
 					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: former}},
 					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}}).
 				WithInterceptorFuncs(interceptor.Funcs{
@@ -2681,6 +2688,7 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 			require.ErrorIs(t, r.reconcileTenantNamespaces(ctx, evalHub), denied)
 			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(account), &corev1.ServiceAccount{})))
 			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.RoleBinding{})))
+			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(discovery), &corev1.ConfigMap{})))
 		})
 	}
 
