@@ -2692,6 +2692,38 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 		})
 	}
 
+	t.Run("provisions job resources despite a stale discovery update error", func(t *testing.T) {
+		stale := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: discoveryConfigMapName, Namespace: "former-tenant",
+				Labels: map[string]string{discoveryConfigMapLabel: "true"},
+			},
+			Data: map[string]string{evalHub.Name + ".url": "https://evalhub.example", "other.url": "https://other.example"},
+		}
+		denied := errors.NewForbidden(corev1.Resource("configmaps"), stale.Name, nil)
+		fc := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(evalHub, stale,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}},
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: evalHubName + mlflowCABundleCMSuffix, Namespace: instanceNamespace}}).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*corev1.ConfigMap); ok && client.ObjectKeyFromObject(obj) == client.ObjectKeyFromObject(stale) {
+						return denied
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+		r := &EvalHubReconciler{Client: fc, Scheme: scheme, EventRecorder: record.NewFakeRecorder(10)}
+
+		require.ErrorIs(t, r.reconcileTenantNamespaces(ctx, evalHub), denied)
+		for _, ns := range []string{instanceNamespace, tenantNamespace} {
+			key := client.ObjectKey{Name: generateJobsServiceAccountName(evalHub), Namespace: ns}
+			require.NoError(t, fc.Get(ctx, key, &corev1.ServiceAccount{}))
+			key.Name = normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + "-pipelines-access-rb")
+			require.NoError(t, fc.Get(ctx, key, &rbacv1.RoleBinding{}))
+		}
+	})
+
 	t.Run("should provision resources in labelled tenant namespace", func(t *testing.T) {
 		tenantNS := &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{

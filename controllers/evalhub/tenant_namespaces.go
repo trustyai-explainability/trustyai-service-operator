@@ -47,9 +47,9 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 	}
 	// Remove this instance's URL key from discovery ConfigMaps in namespaces that
 	// are no longer active tenants. Deletes the CM if it becomes empty.
-	if err := r.cleanupDiscoveryConfigMaps(ctx, instance, activeTenants); err != nil {
-		log.Error(err, "Failed to clean up discovery ConfigMaps")
-		return err
+	discoveryCleanupErr := r.cleanupDiscoveryConfigMaps(ctx, instance, activeTenants)
+	if discoveryCleanupErr != nil {
+		log.Error(discoveryCleanupErr, "Failed to clean up discovery ConfigMaps")
 	}
 	if err := r.createJobsServiceAccount(ctx, instance, instance.Namespace); err != nil {
 		return fmt.Errorf("create job ServiceAccount in EvalHub namespace: %w", err)
@@ -181,7 +181,7 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 		}
 	}
 
-	return nil
+	return discoveryCleanupErr
 }
 
 // cleanupStaleTenantResources removes job ServiceAccounts, RoleBindings, Roles,
