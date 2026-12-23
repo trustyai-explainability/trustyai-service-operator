@@ -219,12 +219,6 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 			r.recordErrorStatus(ctx, instance)
 			return err
 		}
-		if err := r.createJobsServiceAccount(ctx, instance, instance.Namespace); err != nil {
-			log.Error(err, "Failed to create job ServiceAccount")
-			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to create job ServiceAccount: %v", err), corev1.ConditionFalse)
-			r.recordErrorStatus(ctx, instance)
-			return err
-		}
 		if err := r.reconcileTenantNamespaces(ctx, instance); err != nil {
 			log.Error(err, "Failed to reconcile tenant namespaces")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to reconcile tenant namespaces: %v", err), corev1.ConditionFalse)

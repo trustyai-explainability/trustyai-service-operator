@@ -2653,6 +2653,37 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 		},
 	}
 
+	for _, deniedNamespace := range []string{instanceNamespace, tenantNamespace} {
+		t.Run("revokes stale access before a denied DSP binding in "+deniedNamespace, func(t *testing.T) {
+			former := "former-tenant"
+			account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+				Name: "former-job", Namespace: former, Labels: jobResourceLabels(evalHub, "former-job"),
+			}}
+			binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
+				Name: "former-dsp", Namespace: former, Labels: jobResourceLabels(evalHub, "former-dsp"),
+			}}
+			denied := errors.NewForbidden(rbacv1.Resource("rolebindings"), "pipelines-access", nil)
+			fc := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(evalHub, account, binding,
+					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: former}},
+					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						if rb, ok := obj.(*rbacv1.RoleBinding); ok && rb.Namespace == deniedNamespace &&
+							rb.RoleRef.Name == "trustyai-service-operator-evalhub-pipelines-access" {
+							return denied
+						}
+						return c.Create(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &EvalHubReconciler{Client: fc, Scheme: scheme, EventRecorder: record.NewFakeRecorder(10)}
+
+			require.ErrorIs(t, r.reconcileTenantNamespaces(ctx, evalHub), denied)
+			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(account), &corev1.ServiceAccount{})))
+			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.RoleBinding{})))
+		})
+	}
+
 	t.Run("should provision resources in labelled tenant namespace", func(t *testing.T) {
 		tenantNS := &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{

@@ -26,35 +26,31 @@ const (
 func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, instance *evalhubv1.EvalHub) error {
 	log := log.FromContext(ctx)
 
-	// Single-tenant instances serve only their own namespace — skip cross-namespace provisioning
-	// and clean up any stale resources left over from a previous multi→single mode switch.
-	if instance.Spec.IsSingleTenancy() {
-		log.Info("Single-tenant mode: skipping cross-namespace tenant provisioning")
-		if err := r.cleanupStaleTenantResources(ctx, instance, map[string]bool{}); err != nil {
+	activeTenants := map[string]bool{}
+	if !instance.Spec.IsSingleTenancy() {
+		nsList := &corev1.NamespaceList{}
+		if err := r.List(ctx, nsList, client.HasLabels{tenantLabel}); err != nil {
 			return err
 		}
-		return r.cleanupDiscoveryConfigMaps(ctx, instance, map[string]bool{})
-	}
-
-	// List namespaces with the tenant label
-	nsList := &corev1.NamespaceList{}
-	if err := r.List(ctx, nsList, client.HasLabels{tenantLabel}); err != nil {
-		return err
-	}
-
-	// Build set of active tenant namespaces for the cleanup pass
-	activeTenants := make(map[string]bool, len(nsList.Items))
-	for i := range nsList.Items {
-		ns := &nsList.Items[i]
-		if ns.DeletionTimestamp != nil {
-			log.Info("Skipping terminating tenant namespace", "namespace", ns.Name)
-			continue
+		for i := range nsList.Items {
+			ns := &nsList.Items[i]
+			if ns.DeletionTimestamp == nil {
+				activeTenants[ns.Name] = true
+			}
 		}
-		activeTenants[ns.Name] = true
+	}
+
+	// Revoke stale access before provisioning grants. A denied write in any
+	// active namespace must not keep a former tenant's credentials alive.
+	if err := r.cleanupStaleTenantResources(ctx, instance, activeTenants); err != nil {
+		return fmt.Errorf("clean up stale tenant resources: %w", err)
+	}
+	if err := r.createJobsServiceAccount(ctx, instance, instance.Namespace); err != nil {
+		return fmt.Errorf("create job ServiceAccount in EvalHub namespace: %w", err)
 	}
 
 	for ns := range activeTenants {
-		// Skip the instance namespace (already handled by main reconcile)
+		// Skip the instance namespace (already provisioned above)
 		if ns == instance.Namespace {
 			continue
 		}
@@ -177,14 +173,6 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 			log.Error(err, "Failed to reconcile discovery ConfigMap in tenant namespace", "namespace", ns)
 			return err
 		}
-	}
-
-	// Clean up resources from namespaces that lost the tenant label.
-	// Discover all namespaces that have job resources for this instance
-	// and remove those that are no longer active tenants.
-	if err := r.cleanupStaleTenantResources(ctx, instance, activeTenants); err != nil {
-		log.Error(err, "Failed to clean up stale tenant resources")
-		return err
 	}
 
 	// Remove this instance's URL key from discovery ConfigMaps in namespaces that
