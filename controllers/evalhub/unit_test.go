@@ -2672,6 +2672,7 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 			denied := errors.NewForbidden(rbacv1.Resource("rolebindings"), "pipelines-access", nil)
 			fc := fake.NewClientBuilder().WithScheme(scheme).
 				WithObjects(evalHub, account, binding, discovery,
+					&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: evalHubName + mlflowCABundleCMSuffix, Namespace: instanceNamespace}},
 					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: former}},
 					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}}).
 				WithInterceptorFuncs(interceptor.Funcs{
@@ -2689,6 +2690,17 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(account), &corev1.ServiceAccount{})))
 			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.RoleBinding{})))
 			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(discovery), &corev1.ConfigMap{})))
+			for _, ns := range []string{instanceNamespace, tenantNamespace} {
+				key := client.ObjectKey{Namespace: ns}
+				for _, suffix := range []string{"-mlflow-service-rb", "-model-secret-rb"} {
+					key.Name = normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + suffix)
+					require.NoError(t, fc.Get(ctx, key, &rbacv1.RoleBinding{}))
+				}
+				if ns != deniedNamespace {
+					key.Name = normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + "-pipelines-access-rb")
+					require.NoError(t, fc.Get(ctx, key, &rbacv1.RoleBinding{}))
+				}
+			}
 		})
 	}
 

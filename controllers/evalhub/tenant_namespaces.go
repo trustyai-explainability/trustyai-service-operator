@@ -2,6 +2,7 @@ package evalhub
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 
 	evalhubv1 "github.com/trustyai-explainability/trustyai-service-operator/api/evalhub/v1"
@@ -181,7 +182,15 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 		}
 	}
 
-	return discoveryCleanupErr
+	// DSP grants are independent of the standard job-account setup.
+	activeTenants[instance.Namespace] = true
+	reconcileErr := discoveryCleanupErr
+	for ns := range activeTenants {
+		if err := r.reconcileJobDSPBinding(ctx, instance, ns); err != nil {
+			reconcileErr = stderrors.Join(reconcileErr, fmt.Errorf("provision DSP binding in namespace %s: %w", ns, err))
+		}
+	}
+	return reconcileErr
 }
 
 // cleanupStaleTenantResources removes job ServiceAccounts, RoleBindings, Roles,
