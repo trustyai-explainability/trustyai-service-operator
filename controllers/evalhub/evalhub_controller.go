@@ -79,7 +79,7 @@ type EvalHubReconciler struct {
 //+kubebuilder:rbac:groups=trustyai.opendatahub.io,resources=status-events,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=mlflow.kubeflow.org,resources=experiments,verbs=get;list;create
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
-//+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=trustyai-service-operator-evalhub-model-secret;trustyai-service-operator-evalhub-auth-reviewer-role;trustyai-service-operator-evalhub-jobs-writer;trustyai-service-operator-evalhub-job-config;trustyai-service-operator-evalhub-hardware-profiles-reader;trustyai-service-operator-evalhub-mlflow-access;trustyai-service-operator-evalhub-mlflow-jobs-access;trustyai-service-operator-evalhub-providers-access;trustyai-service-operator-evalhub-collections-access,verbs=bind
+//+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=trustyai-service-operator-evalhub-model-secret;trustyai-service-operator-evalhub-auth-reviewer-role;trustyai-service-operator-evalhub-jobs-writer;trustyai-service-operator-evalhub-job-config;trustyai-service-operator-evalhub-hardware-profiles-reader;trustyai-service-operator-evalhub-mlflow-access;trustyai-service-operator-evalhub-mlflow-jobs-access;trustyai-service-operator-evalhub-providers-access;trustyai-service-operator-evalhub-collections-access;trustyai-service-operator-evalhub-pipelines-access,verbs=bind
 //+kubebuilder:rbac:groups=infrastructure.opendatahub.io,resources=hardwareprofiles,verbs=get;list
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
@@ -216,12 +216,6 @@ func (r *EvalHubReconciler) Reconcile(ctx context.Context, req ctrl.Request) (re
 		if err := r.createServiceAccount(ctx, instance); err != nil {
 			log.Error(err, "Failed to create ServiceAccount")
 			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to create ServiceAccount: %v", err), corev1.ConditionFalse)
-			r.recordErrorStatus(ctx, instance)
-			return err
-		}
-		if err := r.createJobsServiceAccount(ctx, instance, instance.Namespace); err != nil {
-			log.Error(err, "Failed to create job ServiceAccount")
-			instance.SetStatus("Ready", "Error", fmt.Sprintf("Failed to create job ServiceAccount: %v", err), corev1.ConditionFalse)
 			r.recordErrorStatus(ctx, instance)
 			return err
 		}

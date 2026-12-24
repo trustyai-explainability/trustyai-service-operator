@@ -1030,6 +1030,13 @@ func jobResourceLabels(instance *evalhubv1.EvalHub, resourceName string) map[str
 	}
 }
 
+func (r *EvalHubReconciler) reconcileJobDSPBinding(ctx context.Context, instance *evalhubv1.EvalHub, namespace string) error {
+	name := normalizeDNS1123LabelValue(instance.Name + "-" + instance.Namespace + "-pipelines-access-rb")
+	return r.createJobRoleBinding(ctx, instance, name, generateJobsServiceAccountName(instance), namespace, rbacv1.RoleRef{
+		Kind: "ClusterRole", Name: "trustyai-service-operator-evalhub-pipelines-access", APIGroup: rbacv1.GroupName,
+	})
+}
+
 // createJobsServiceAccount creates a service account for jobs in the specified namespace,
 // along with its associated RoleBindings (job access and MLFlow).
 //

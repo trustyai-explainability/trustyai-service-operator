@@ -2653,6 +2653,114 @@ func TestEvalHubReconciler_reconcileTenantNamespaces(t *testing.T) {
 		},
 	}
 
+	for _, deniedNamespace := range []string{instanceNamespace, tenantNamespace} {
+		t.Run("revokes stale access before a denied DSP binding in "+deniedNamespace, func(t *testing.T) {
+			former := "former-tenant"
+			account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+				Name: "former-job", Namespace: former, Labels: jobResourceLabels(evalHub, "former-job"),
+			}}
+			binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
+				Name: "former-dsp", Namespace: former, Labels: jobResourceLabels(evalHub, "former-dsp"),
+			}}
+			discovery := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: discoveryConfigMapName, Namespace: former,
+					Labels: map[string]string{discoveryConfigMapLabel: "true"},
+				},
+				Data: map[string]string{evalHub.Name + ".url": "https://evalhub.example"},
+			}
+			denied := errors.NewForbidden(rbacv1.Resource("rolebindings"), "pipelines-access", nil)
+			fc := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(evalHub, account, binding, discovery,
+					&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: evalHubName + mlflowCABundleCMSuffix, Namespace: instanceNamespace}},
+					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: former}},
+					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						if rb, ok := obj.(*rbacv1.RoleBinding); ok && rb.Namespace == deniedNamespace &&
+							rb.RoleRef.Name == "trustyai-service-operator-evalhub-pipelines-access" {
+							return denied
+						}
+						return c.Create(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &EvalHubReconciler{Client: fc, Scheme: scheme, EventRecorder: record.NewFakeRecorder(10)}
+
+			require.ErrorIs(t, r.reconcileTenantNamespaces(ctx, evalHub), denied)
+			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(account), &corev1.ServiceAccount{})))
+			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.RoleBinding{})))
+			require.True(t, errors.IsNotFound(fc.Get(ctx, client.ObjectKeyFromObject(discovery), &corev1.ConfigMap{})))
+			for _, ns := range []string{instanceNamespace, tenantNamespace} {
+				key := client.ObjectKey{Namespace: ns}
+				for _, suffix := range []string{"-mlflow-service-rb", "-model-secret-rb"} {
+					key.Name = normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + suffix)
+					require.NoError(t, fc.Get(ctx, key, &rbacv1.RoleBinding{}))
+				}
+				if ns != deniedNamespace {
+					key.Name = normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + "-pipelines-access-rb")
+					require.NoError(t, fc.Get(ctx, key, &rbacv1.RoleBinding{}))
+				}
+			}
+		})
+	}
+
+	t.Run("attempts DSP grants despite a tenant setup failure", func(t *testing.T) {
+		otherTenant := "team-c"
+		denied := errors.NewForbidden(corev1.Resource("configmaps"), evalHubName+"-service-ca", nil)
+		fc := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(evalHub,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherTenant, Labels: map[string]string{tenantLabel: ""}}},
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: evalHubName + mlflowCABundleCMSuffix, Namespace: instanceNamespace}}).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if cm, ok := obj.(*corev1.ConfigMap); ok && cm.Namespace == tenantNamespace && cm.Name == evalHubName+"-service-ca" {
+						return denied
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			}).Build()
+		r := &EvalHubReconciler{Client: fc, Scheme: scheme, EventRecorder: record.NewFakeRecorder(10)}
+
+		require.ErrorIs(t, r.reconcileTenantNamespaces(ctx, evalHub), denied)
+		name := normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + "-pipelines-access-rb")
+		for _, ns := range []string{instanceNamespace, tenantNamespace, otherTenant} {
+			require.NoError(t, fc.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, &rbacv1.RoleBinding{}))
+		}
+	})
+
+	t.Run("provisions job resources despite a stale discovery update error", func(t *testing.T) {
+		stale := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: discoveryConfigMapName, Namespace: "former-tenant",
+				Labels: map[string]string{discoveryConfigMapLabel: "true"},
+			},
+			Data: map[string]string{evalHub.Name + ".url": "https://evalhub.example", "other.url": "https://other.example"},
+		}
+		denied := errors.NewForbidden(corev1.Resource("configmaps"), stale.Name, nil)
+		fc := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(evalHub, stale,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantNamespace, Labels: map[string]string{tenantLabel: ""}}},
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: evalHubName + mlflowCABundleCMSuffix, Namespace: instanceNamespace}}).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*corev1.ConfigMap); ok && client.ObjectKeyFromObject(obj) == client.ObjectKeyFromObject(stale) {
+						return denied
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+		r := &EvalHubReconciler{Client: fc, Scheme: scheme, EventRecorder: record.NewFakeRecorder(10)}
+
+		require.ErrorIs(t, r.reconcileTenantNamespaces(ctx, evalHub), denied)
+		for _, ns := range []string{instanceNamespace, tenantNamespace} {
+			key := client.ObjectKey{Name: generateJobsServiceAccountName(evalHub), Namespace: ns}
+			require.NoError(t, fc.Get(ctx, key, &corev1.ServiceAccount{}))
+			key.Name = normalizeDNS1123LabelValue(evalHub.Name + "-" + evalHub.Namespace + "-pipelines-access-rb")
+			require.NoError(t, fc.Get(ctx, key, &rbacv1.RoleBinding{}))
+		}
+	})
+
 	t.Run("should provision resources in labelled tenant namespace", func(t *testing.T) {
 		tenantNS := &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{

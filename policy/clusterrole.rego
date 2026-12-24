@@ -81,6 +81,10 @@ allowed_api_resources := {
 	# --- infrastructure ---
 	["infrastructure.opendatahub.io", "hardwareprofiles"],
 
+	# --- data science pipelines ---
+	# EvalHub jobs use this namespaced subresource for authenticated DSP access.
+	["datasciencepipelinesapplications.opendatahub.io", "datasciencepipelinesapplications/api"],
+
 	# --- mlflow ---
 	["mlflow.kubeflow.org", "experiments"],
 
