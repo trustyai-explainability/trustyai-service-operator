@@ -24,7 +24,7 @@ const (
 // reconcileTenantNamespaces lists all namespaces with the tenant label and ensures
 // the job ServiceAccount and API SA RoleBindings exist in each one. It also
 // removes stale resources from namespaces that no longer carry the tenant label.
-func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, instance *evalhubv1.EvalHub) error {
+func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, instance *evalhubv1.EvalHub) (reconcileErr error) {
 	log := log.FromContext(ctx)
 
 	activeTenants := map[string]bool{}
@@ -55,6 +55,18 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 	if err := r.createJobsServiceAccount(ctx, instance, instance.Namespace); err != nil {
 		return fmt.Errorf("create job ServiceAccount in EvalHub namespace: %w", err)
 	}
+
+	// Attempt DSP bindings even if standard setup for a tenant fails. Stale
+	// credentials have already been revoked, and the tenant list is complete.
+	defer func() {
+		reconcileErr = stderrors.Join(reconcileErr, discoveryCleanupErr)
+		activeTenants[instance.Namespace] = true
+		for ns := range activeTenants {
+			if err := r.reconcileJobDSPBinding(ctx, instance, ns); err != nil {
+				reconcileErr = stderrors.Join(reconcileErr, fmt.Errorf("provision DSP binding in namespace %s: %w", ns, err))
+			}
+		}
+	}()
 
 	for ns := range activeTenants {
 		// Skip the instance namespace (already provisioned above)
@@ -182,15 +194,7 @@ func (r *EvalHubReconciler) reconcileTenantNamespaces(ctx context.Context, insta
 		}
 	}
 
-	// DSP grants are independent of the standard job-account setup.
-	activeTenants[instance.Namespace] = true
-	reconcileErr := discoveryCleanupErr
-	for ns := range activeTenants {
-		if err := r.reconcileJobDSPBinding(ctx, instance, ns); err != nil {
-			reconcileErr = stderrors.Join(reconcileErr, fmt.Errorf("provision DSP binding in namespace %s: %w", ns, err))
-		}
-	}
-	return reconcileErr
+	return nil
 }
 
 // cleanupStaleTenantResources removes job ServiceAccounts, RoleBindings, Roles,
