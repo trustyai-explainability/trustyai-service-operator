@@ -2,7 +2,9 @@ package nemo_guardrails
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -332,6 +334,109 @@ func TestEnsureConfigMapDoesNotReplaceUnownedConfigMap(t *testing.T) {
 	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(existing), got))
 	require.Equal(t, "keep: me", got.Data["config.yaml"])
 	require.Empty(t, got.Labels)
+}
+
+func TestCopiedConfigMapsKeepBinaryData(t *testing.T) {
+	const operatorNamespace = "redhat-ods-applications"
+	const targetNamespace = "redhat-ai-gateway-infra"
+
+	for _, tc := range []struct {
+		name            string
+		configName      string
+		sourceNamespace string
+	}{
+		{name: "user config", configName: "nemo-config", sourceNamespace: "test-ns"},
+		{name: "operator default config", configName: nemoGuardrailsDefaultConfigPrefix + "test", sourceNamespace: operatorNamespace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, nemoguardrailsv1alpha1.AddToScheme(scheme))
+			cr := &nemoguardrailsv1alpha1.NemoGuardrails{
+				ObjectMeta: metav1.ObjectMeta{Name: "nemo-guardrails", Namespace: "test-ns", UID: "cr-uid"},
+				Spec: nemoguardrailsv1alpha1.NemoGuardrailsSpec{
+					NemoConfigs:   []nemoguardrailsv1alpha1.NemoConfig{{Name: "settings", ConfigMaps: []string{tc.configName}}},
+					AIGatewayMode: true,
+				},
+			}
+			source := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.configName, Namespace: tc.sourceNamespace},
+				Data:       map[string]string{"config.yaml": "models: []"},
+				BinaryData: map[string][]byte{"model.bin": {0xff, 0x00}, "extra.bin": {0xfe}},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source).Build()
+			reconciler := &NemoGuardrailsReconciler{Client: c, Scheme: scheme, Namespace: operatorNamespace}
+			require.Equal(t, targetNamespace, reconciler.workloadNamespace(cr))
+
+			// mount reconciles the copy and returns it with the rollout hash.
+			mount := func() (*corev1.ConfigMap, string) {
+				deployment := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "nemo"}}},
+				}}}
+				require.NoError(t, reconciler.mountNemoConfigs(ctx, cr, deployment))
+				copied := &corev1.ConfigMap{}
+				name := deployment.Spec.Template.Spec.Volumes[0].ConfigMap.Name
+				require.NoError(t, c.Get(ctx, types.NamespacedName{Name: name, Namespace: targetNamespace}, copied))
+				return copied, deployment.Spec.Template.Annotations["trustyai.opendatahub.io/nemo-config-hash"]
+			}
+			updateSource := func(change func(*corev1.ConfigMap)) {
+				current := &corev1.ConfigMap{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(source), current))
+				change(current)
+				require.NoError(t, c.Update(ctx, current))
+			}
+
+			copied, hash := mount()
+			require.Equal(t, source.Data, copied.Data)
+			require.Equal(t, source.BinaryData, copied.BinaryData)
+			hashes := map[string]bool{hash: true}
+
+			_, unchangedHash := mount()
+			require.Equal(t, hash, unchangedHash)
+
+			for _, change := range []func(*corev1.ConfigMap){
+				func(cm *corev1.ConfigMap) { cm.BinaryData["model.bin"] = []byte{0xff, 0x01} },
+				func(cm *corev1.ConfigMap) { cm.BinaryData["new.bin"] = []byte{0xfd} },
+				func(cm *corev1.ConfigMap) { delete(cm.BinaryData, "extra.bin") },
+				func(cm *corev1.ConfigMap) { cm.BinaryData = nil },
+			} {
+				updateSource(change)
+				expected := &corev1.ConfigMap{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(source), expected))
+
+				copied, hash = mount()
+				require.Equal(t, expected.Data, copied.Data)
+				require.Equal(t, expected.BinaryData, copied.BinaryData)
+				require.NotContains(t, hashes, hash)
+				hashes[hash] = true
+			}
+		})
+	}
+}
+
+func TestHashConfigMapSeparatesFields(t *testing.T) {
+	sum := func(name string, configMap *corev1.ConfigMap) string {
+		hasher := sha256.New()
+		hashConfigMap(hasher, name, configMap)
+		return fmt.Sprintf("%x", hasher.Sum(nil))
+	}
+
+	hashes := map[string]int{}
+	for i, input := range []struct {
+		name      string
+		configMap *corev1.ConfigMap
+	}{
+		{name: "config", configMap: &corev1.ConfigMap{Data: map[string]string{"ab": "c"}}},
+		{name: "config", configMap: &corev1.ConfigMap{Data: map[string]string{"a": "bc"}}},
+		{name: "configa", configMap: &corev1.ConfigMap{Data: map[string]string{"b": "c"}}},
+		{name: "config", configMap: &corev1.ConfigMap{BinaryData: map[string][]byte{"ab": []byte("c")}}},
+		{name: "config", configMap: &corev1.ConfigMap{Data: map[string]string{"a": "", "b": "c"}}},
+	} {
+		hash := sum(input.name, input.configMap)
+		require.NotContains(t, hashes, hash, "inputs %d and %d have the same hash", i, hashes[hash])
+		hashes[hash] = i
+	}
 }
 
 func TestIsWorkloadNamespaceReady(t *testing.T) {

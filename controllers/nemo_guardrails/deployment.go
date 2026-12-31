@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"hash"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -99,6 +101,27 @@ func labelNemoConfigMap(ctx context.Context, c client.Client, configmap *corev1.
 	return c.Patch(ctx, configmap, patch)
 }
 
+// hashConfigMap writes the name, Data and BinaryData of a ConfigMap to hasher in a stable order.
+// Every field is preceded by its length, so that content can't move between fields without changing the hash.
+func hashConfigMap(hasher hash.Hash, name string, configmap *corev1.ConfigMap) {
+	writeField := func(field []byte) {
+		_, _ = fmt.Fprintf(hasher, "%d:", len(field))
+		_, _ = hasher.Write(field)
+	}
+
+	writeField([]byte(name))
+	_, _ = fmt.Fprintf(hasher, "data %d:", len(configmap.Data))
+	for _, key := range slices.Sorted(maps.Keys(configmap.Data)) {
+		writeField([]byte(key))
+		writeField([]byte(configmap.Data[key]))
+	}
+	_, _ = fmt.Fprintf(hasher, "binaryData %d:", len(configmap.BinaryData))
+	for _, key := range slices.Sorted(maps.Keys(configmap.BinaryData)) {
+		writeField([]byte(key))
+		writeField(configmap.BinaryData[key])
+	}
+}
+
 // mountNemoConfigs will take all configmaps specified inside the nemoGuardrails.NemoConfig section of the CR and mount them to the deployment in the specified directories
 // this is where user guardrail config files (actions.py, flows.co, etc) are placed into the container
 func (r *NemoGuardrailsReconciler) mountNemoConfigs(ctx context.Context, nemoGuardrails *nemoguardrailsv1alpha1.NemoGuardrails, deployment *appsv1.Deployment) error {
@@ -142,7 +165,8 @@ func (r *NemoGuardrailsReconciler) mountNemoConfigs(ctx context.Context, nemoGua
 							Labels:      copyStringMap(sourceCM.Labels),
 							Annotations: copyStringMap(sourceCM.Annotations),
 						},
-						Data: sourceCM.Data,
+						Data:       copyStringMap(sourceCM.Data),
+						BinaryData: copyBinaryData(sourceCM.BinaryData),
 					}
 					copiedCM, copyErr := r.createOrUpdateOwnedConfigMap(ctx, nemoGuardrails, deployedConfigMap)
 					if copyErr != nil {
@@ -171,17 +195,8 @@ func (r *NemoGuardrailsReconciler) mountNemoConfigs(ctx context.Context, nemoGua
 				configmap = copied
 			}
 
-			// Include ConfigMap name and data in hash for change detection
-			hasher.Write([]byte(configCM))
-			keys := make([]string, 0, len(configmap.Data))
-			for k := range configmap.Data {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				hasher.Write([]byte(k))
-				hasher.Write([]byte(configmap.Data[k]))
-			}
+			// Include ConfigMap name and content in hash for change detection
+			hashConfigMap(hasher, configCM, configmap)
 
 			volumeName := fmt.Sprintf("%s-%s-vol", nemoConfig.Name, configmap.Name)
 			if len(volumeName) > 63 {

@@ -122,11 +122,13 @@ func MountConfigMapToDeployment(configMap *corev1.ConfigMap, volumeName string, 
 func CompareAndUpdateConfigmap(ctx context.Context, c client.Client, configMap *corev1.ConfigMap, expectedConfigMap *corev1.ConfigMap, syncAnnotations bool) error {
 	annotationsChanged := syncAnnotations && !reflect.DeepEqual(configMap.Annotations, expectedConfigMap.Annotations)
 	if !reflect.DeepEqual(configMap.Data, expectedConfigMap.Data) ||
+		!reflect.DeepEqual(configMap.BinaryData, expectedConfigMap.BinaryData) ||
 		!reflect.DeepEqual(configMap.Labels, expectedConfigMap.Labels) ||
 		annotationsChanged {
 		LogInfoUpdating(ctx, configMapResourceKind, configMap.Name, configMap.Namespace)
 
 		configMap.Data = expectedConfigMap.Data
+		configMap.BinaryData = expectedConfigMap.BinaryData
 		configMap.Labels = expectedConfigMap.Labels
 		if syncAnnotations {
 			configMap.Annotations = expectedConfigMap.Annotations
