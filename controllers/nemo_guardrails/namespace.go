@@ -1,6 +1,7 @@
 package nemo_guardrails
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -736,7 +737,8 @@ func (r *NemoGuardrailsReconciler) ensureConfigMapInNamespace(ctx context.Contex
 			Labels:      copyStringMap(source.Labels),
 			Annotations: copyStringMap(source.Annotations),
 		},
-		Data: source.Data,
+		Data:       copyStringMap(source.Data),
+		BinaryData: copyBinaryData(source.BinaryData),
 	}
 	return r.createOrUpdateOwnedConfigMap(ctx, owner, desired)
 }
@@ -762,6 +764,17 @@ func (r *NemoGuardrailsReconciler) createOrUpdateOwnedConfigMap(ctx context.Cont
 		}
 	}
 	return copied, nil
+}
+
+func copyBinaryData(in map[string][]byte) map[string][]byte {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]byte, len(in))
+	for key, value := range in {
+		out[key] = bytes.Clone(value)
+	}
+	return out
 }
 
 func copyStringMap(in map[string]string) map[string]string {
